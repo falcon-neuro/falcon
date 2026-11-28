@@ -9,6 +9,7 @@ SAMPLES, EVENTS, STATE_VALUE = "samples", "events", "a state value"
 TAKEN_BY_INPUT = {
     ("EventLogger", "inputs"): {EVENTS},
     ("FirFilter", "input"): {SAMPLES},
+    ("Gain", "input"): {SAMPLES},
     ("IirFilter", "input"): {SAMPLES},
     ("LatencyBenchmark", "input"): {EVENTS},
     ("LevelCrossingDetector", "input"): {SAMPLES},
