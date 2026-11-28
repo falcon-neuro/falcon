@@ -676,7 +676,7 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
 [[nodiscard]] inline WrittenText type_text_of(const GraphProcessor& processor,
                                               const std::vector<TemplateArgument>& arguments,
                                               WritingFor purpose) {
-    std::string text = processor.type->name;
+    std::string text = processor.type->qualified_name;
     for (std::size_t argument_index = 0; argument_index < arguments.size(); ++argument_index) {
         const TemplateArgument& argument = arguments.at(argument_index);
         if (!argument.text.has_value() && purpose == WritingFor::Compiling) {

@@ -156,12 +156,38 @@ target_compile_definitions(falcon PRIVATE
 
 target_include_directories(falcon PRIVATE src)
 
+# Each extension brings a CMakeLists.txt that declares what its processors need, e.g. a vendor's
+# SDK, as targets of its own; every pipeline links them, and the list of processors reads the
+# extension's files with their include directories.
+file(GLOB FALCON_EXTENSION_CMAKE_FILES ${CMAKE_SOURCE_DIR}/src/processors/custom/*/CMakeLists.txt)
+set(FALCON_EXTENSION_TARGETS "")
+foreach(FALCON_EXTENSION_CMAKE_FILE ${FALCON_EXTENSION_CMAKE_FILES})
+    cmake_path(GET FALCON_EXTENSION_CMAKE_FILE PARENT_PATH FALCON_EXTENSION_DIRECTORY)
+    add_subdirectory(${FALCON_EXTENSION_DIRECTORY})
+    get_property(FALCON_TARGETS_OF_EXTENSION DIRECTORY ${FALCON_EXTENSION_DIRECTORY}
+                 PROPERTY BUILDSYSTEM_TARGETS)
+    list(APPEND FALCON_EXTENSION_TARGETS ${FALCON_TARGETS_OF_EXTENSION})
+endforeach()
+set(FALCON_EXTENSION_INCLUDE_FLAGS "")
+foreach(FALCON_EXTENSION_TARGET ${FALCON_EXTENSION_TARGETS})
+    set(FALCON_EXTENSION_INCLUDES
+        "$<TARGET_PROPERTY:${FALCON_EXTENSION_TARGET},INTERFACE_INCLUDE_DIRECTORIES>")
+    # $<SEMICOLON>: a plain one would split this list entry before the expression is evaluated.
+    list(APPEND FALCON_EXTENSION_INCLUDE_FLAGS
+         "$<$<BOOL:${FALCON_EXTENSION_INCLUDES}>:-isystem$<JOIN:${FALCON_EXTENSION_INCLUDES},$<SEMICOLON>-isystem>>")
+    # Only for the lint, which reads an extension's files with falcon's compile command; falcon
+    # itself includes none of them.
+    target_include_directories(falcon SYSTEM PRIVATE ${FALCON_EXTENSION_INCLUDES})
+endforeach()
+
 # The list of processors for the UI and the generator, read from the processors' source by
 # src/ui/pipeline_designer/list_processors.py. It is made again when a processor is added or changed.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # Always clang, whichever compiler builds Falcon: the script reads the syntax tree that clang prints.
 find_program(FALCON_CLANG NAMES clang++ REQUIRED)
-file(GLOB FALCON_PROCESSOR_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/processors/*.cpp)
+file(GLOB FALCON_PROCESSOR_SOURCES CONFIGURE_DEPENDS
+     ${CMAKE_SOURCE_DIR}/src/processors/*.cpp
+     ${CMAKE_SOURCE_DIR}/src/processors/custom/*/*.cpp)
 file(GLOB FALCON_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/core/*.cpp)
 set(FALCON_ALL_PROCESSORS_FILE "${CMAKE_BINARY_DIR}/generated/all_processors.cpp")
 add_custom_command(
@@ -172,9 +198,11 @@ add_custom_command(
             --output ${FALCON_ALL_PROCESSORS_FILE}
             ${FALCON_PROCESSOR_SOURCES}
             -- -std=c++26 -stdlib=libc++ -mavx2 -mfma -march=native -I ${CMAKE_SOURCE_DIR}/src
+            ${FALCON_EXTENSION_INCLUDE_FLAGS}
     DEPENDS ${CMAKE_SOURCE_DIR}/src/ui/pipeline_designer/list_processors.py
             ${FALCON_PROCESSOR_SOURCES}
             ${FALCON_ENGINE_SOURCES}
+    COMMAND_EXPAND_LISTS
     VERBATIM
     COMMENT "Listing the processors into ${FALCON_ALL_PROCESSORS_FILE}"
 )
@@ -219,15 +247,8 @@ target_compile_definitions(falcon_pipeline PRIVATE
 )
 target_link_options(falcon_pipeline PRIVATE $<TARGET_PROPERTY:falcon,LINK_OPTIONS>)
 target_include_directories(falcon_pipeline PRIVATE src)
-target_link_libraries(falcon_pipeline PRIVATE pthread rt uring)
+target_link_libraries(falcon_pipeline PRIVATE pthread rt uring ${FALCON_EXTENSION_TARGETS})
 set_target_properties(falcon_pipeline PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
-
-# Each extension may bring a CMakeLists.txt that adds its own include directories and libraries.
-file(GLOB FALCON_EXTENSION_CMAKE_FILES ${CMAKE_SOURCE_DIR}/src/processors/custom/*/CMakeLists.txt)
-foreach(FALCON_EXTENSION_CMAKE_FILE ${FALCON_EXTENSION_CMAKE_FILES})
-    cmake_path(GET FALCON_EXTENSION_CMAKE_FILE PARENT_PATH FALCON_EXTENSION_DIRECTORY)
-    add_subdirectory(${FALCON_EXTENSION_DIRECTORY})
-endforeach()
 
 # Profile builds also write the disassembly of falcon's own code to <build dir>/output/falcon.S.
 # GNU objdump, not llvm-objdump: Disassembly Explorer can't read llvm-objdump's "; file:line" markers.

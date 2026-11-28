@@ -85,6 +85,27 @@ def syntax_trees(clang, clang_flags, path, name):
         trees.append(tree)
 
 
+def qualified_name_of(clang, clang_flags, path, name, where, problems):
+    """A processor's name with its namespace, as pipeline.cpp must write it. Clang's JSON dump
+    leaves the namespace out; its text dump heads each declaration with its qualified name."""
+    command = [clang, *clang_flags, "-fsyntax-only", "-Wno-pragma-once-outside-header",
+               "-Xclang", "-ast-dump", "-Xclang", "-ast-dump-filter=" + name, str(path)]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        fail("clang couldn't compile %s, so nothing in it can be trusted:\n%s" % (path, result.stderr[-2000:]))
+    dumped = set(re.findall(r"^Dumping (.+):$", result.stdout, re.MULTILINE))
+    matching = sorted(qualified for qualified in dumped if qualified == name or qualified.endswith("::" + name))
+    if len(matching) != 1:
+        problems.append("%s: clang names %d declarations `%s` where one was expected: %s" % (
+            where, len(matching), name, ", ".join(matching)))
+        return name
+    # An anonymous namespace has a name that pipeline.cpp can't write.
+    if not re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", matching[0]):
+        problems.append("%s: the processor `%s` is declared as `%s`, a name pipeline.cpp can't write" % (
+            where, name, matching[0]))
+    return matching[0]
+
+
 def children(node):
     return [child for child in node.get("inner", []) if child]
 
@@ -327,6 +348,7 @@ def read_file(clang, clang_flags, source_root, path):
                 problems.append("%s: the connection `%s` carries %s, which isn't a template parameter of `%s`" % (
                     where, port["name"], OUTPUT_STREAM, name))
         processors.append({"name": name, "file": shown_path, "path": path, "description": description,
+                           "qualified_name": qualified_name_of(clang, clang_flags, path, name, where, problems),
                            "parameters": [parameter_text(source, parameter) for parameter in parameters],
                            "constraints": {parameter.get("name"): constraint_of(parameter_text(source, parameter))
                                            for parameter in parameters if parameter.get("kind") == "TemplateTypeParmDecl"},
@@ -505,7 +527,8 @@ def write_output(output, processors, events):
               "inline constexpr std::array<ProcessorDescription, %d> ALL_PROCESSORS{{" % len(processors)]
     for processor in processors:
         name = processor["name"]
-        lines.append("    ProcessorDescription{.name = %s, .file = %s," % (literal(name), literal(processor["file"])))
+        lines.append("    ProcessorDescription{.name = %s, .qualified_name = %s, .file = %s," % (
+            literal(name), literal(processor["qualified_name"]), literal(processor["file"])))
         lines.append("                         .description = %s," % literal(processor["description"]))
         lines.append("                         .template_parameters = all_processors_detail::%s_template_parameters," % name)
         lines.append("                         .options = all_processors_detail::%s_options," % name)

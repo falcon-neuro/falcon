@@ -1039,8 +1039,8 @@ inline void add_processor_to_graph(GraphBeingRead& being_read, const ReadDeclara
     std::span<const ProcessorDescription> processor_types) {
     std::vector<ReadBuffer> buffers;
     for (const ReadDeclaration& declaration : core.declarations) {
-        const auto type =
-            std::ranges::find(processor_types, declaration.type_name, &ProcessorDescription::name);
+        const auto type = std::ranges::find(processor_types, declaration.type_name,
+                                            &ProcessorDescription::qualified_name);
         if (type != processor_types.end()) {
             add_processor_to_graph(being_read, declaration, *type, core_number, file.streams);
         } else if (std::ranges::contains(BUFFER_TYPE_NAMES, declaration.type_name)) {

@@ -51,6 +51,9 @@ struct PortDescription {
 
 struct ProcessorDescription {
     const char* name = "";
+    // With its namespace, as pipeline.cpp writes it: an extension's processors are in the
+    // extension's namespace, e.g. template_processor::Gain.
+    const char* qualified_name = "";
     const char* file = "";  // from src/
     const char* description = "";
     std::span<const char* const> template_parameters;  // each as written
