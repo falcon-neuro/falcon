@@ -24,6 +24,13 @@
 enum class Waveform : std::uint8_t { Sine, Square, SpikeTrain, RippleBursts };
 
 struct SignalGeneratorOptions {
+    /// The first channel of the stream, counted from 0. It can't be negative.
+    int first_channel = 0;
+    /// The last channel of the stream: the stream has every channel from the first to the last.
+    /// It can't be before the first.
+    int last_channel = 31;
+    /// The stream's sampling rate, in Hz. It must be above 0.
+    double sampling_rate = 30000;
     /// The shape of the signal: a sine wave, a square wave, a train of spike-shaped pulses, or
     /// bursts of a ripple-band oscillation.
     Waveform waveform = Waveform::Sine;
@@ -64,6 +71,15 @@ struct SignalGeneratorOptions {
 /// it needs a core of its own.
 template <typename OutputStreamInfo, SignalGeneratorOptions options>
 struct SignalGenerator {
+    static_assert(options.first_channel >= 0, "the first channel can't be negative");
+    static_assert(options.last_channel >= options.first_channel,
+                  "the last channel can't be before the first");
+    static_assert(options.last_channel - options.first_channel + 1 == OutputStreamInfo::channels,
+                  "the first and the last channel must span exactly as many channels as the "
+                  "stream has");
+    static_assert(options.sampling_rate > 0, "the sampling rate must be above 0");
+    static_assert(options.sampling_rate == OutputStreamInfo::rate,
+                  "the sampling rate must equal the rate of the stream");
     static_assert(options.frequency > 0, "the frequency must be above 0");
     static_assert(options.frequency < OutputStreamInfo::rate / 2,
                   "the wave must be below the Nyquist frequency, or it aliases");

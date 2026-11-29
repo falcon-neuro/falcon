@@ -205,10 +205,9 @@ inline void add_logger_of(PipelineGraph& graph, ProcessorId processor_id) {
         for (const std::string& option_value : processor.option_values) {
             line += std::format(" [{}]", option_value);
         }
-        if (processor.stream.has_value()) {
-            const GraphStream stream = processor.stream.value_or(GraphStream{});
-            line +=
-                std::format(", stream of {} channels at {} Hz", stream.channel_count, stream.rate);
+        if (const std::optional<GraphStream> stream = stream_started_by(processor)) {
+            line += std::format(", stream of {} channels at {} Hz", stream->channel_count,
+                                stream->rate);
         }
         lines.push_back(line);
     }
@@ -366,7 +365,7 @@ using SignalGeneratorStream = StreamInfo<32, 30000.0, float>;
 SampleRing<SignalGeneratorStream, 64> signal_generator_output_ring_to_core5{"signal_generator_output_ring_to_core5"};
 
 void core4() {
-    SignalGenerator<SignalGeneratorStream, {.waveform = Waveform::Square, .frequency = 5, .amplitude = 100, .phase_step_per_channel = 1, .lfp_frequency = 0, .lfp_amplitude = 0, .ripple_frequency = 180, .ripple_burst_duration_milliseconds = 80, .ripple_background_amplitude = 10, .minimum_busy_spin_microseconds = 10}> signal_generator{"signal_generator"};
+    SignalGenerator<SignalGeneratorStream, {.first_channel = 0, .last_channel = 31, .sampling_rate = 30000, .waveform = Waveform::Square, .frequency = 5, .amplitude = 100, .phase_step_per_channel = 1, .lfp_frequency = 0, .lfp_amplitude = 0, .ripple_frequency = 180, .ripple_burst_duration_milliseconds = 80, .ripple_background_amplitude = 10, .minimum_busy_spin_microseconds = 10}> signal_generator{"signal_generator"};
 
     while (next_pass()) {
         signal_generator.process({.output = signal_generator_output_ring_to_core5});
@@ -1189,13 +1188,17 @@ inline void test_writer_refuses_what_it_can_not_write(Failures& failures) {
                       "fir_filter: its option taps must be a list in braces, and is `0.5`");
 
     PipelineGraph with_stream_without_rate = spike_detector_graph();
-    for (GraphProcessor& processor : with_stream_without_rate.processors) {
-        if (processor.stream.has_value()) {
-            processor.stream = GraphStream{.channel_count = 32, .rate = 0.0};
+    for (const GraphProcessor& processor : with_stream_without_rate.processors) {
+        if (processor.type->starts_stream) {
+            set_option(with_stream_without_rate, processor.id,
+                       {.option_name = "sampling_rate", .value = "0"});
+            break;
         }
     }
     expect_text_holds(failures, "a stream at 0 Hz", refusal_of_graph(with_stream_without_rate),
-                      "signal_generator: its stream needs one channel at least and a rate above 0");
+                      "signal_generator: its first and last channel must be whole numbers, the "
+                      "first 0 or more and the last not before the first, and its sampling rate a "
+                      "number above 0");
 
     PipelineGraph with_two_streams_of_one_name;
     add_named(with_two_streams_of_one_name, {.type_name = "SignalGenerator", .name = "left_probe"});

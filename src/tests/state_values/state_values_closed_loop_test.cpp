@@ -36,8 +36,9 @@ CrossCoreStateValue<bool, true> detection_pauser_is_detection_enabled_cross_core
 
 void core4() {
     // Processors
-    SignalGenerator<RippleTestStream,
-                    {.waveform = Waveform::RippleBursts, .frequency = 2, .amplitude = 100}>
+    SignalGenerator<
+        RippleTestStream,
+        {.last_channel = 3, .waveform = Waveform::RippleBursts, .frequency = 2, .amplitude = 100}>
         signal_generator{"signal_generator"};
 
     while (next_pass()) {

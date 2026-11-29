@@ -332,10 +332,10 @@ struct ReadCoreEntry {
     std::size_t line = 0;
 };
 
-// A stream that the file names with `using`, for a processor to start.
+// A stream that the file names with `using`. Its channel count and rate aren't kept: the stream a
+// processor starts follows from that processor's options.
 struct ReadStream {
     std::string name;
-    GraphStream stream;
     std::size_t line = 0;
 };
 
@@ -515,10 +515,10 @@ inline constexpr std::array<std::string_view, 2> RING_TYPE_NAMES{"EventRing", "S
     }
 }
 
-// The stream that the arguments of a StreamInfo say: its channel count, its rate, and float, the
-// one type a sample has.
-[[nodiscard]] inline GraphStream stream_of_arguments(const std::vector<std::string>& arguments,
-                                                     std::size_t line) {
+// Refuses arguments of a StreamInfo that aren't a channel count, a rate and float, the one type a
+// sample has.
+inline void refuse_unless_stream_arguments(const std::vector<std::string>& arguments,
+                                           std::size_t line) {
     constexpr std::size_t stream_argument_count = 3;
     if (arguments.size() != stream_argument_count || arguments.back() != "float") {
         refuse_at(line, "a stream is written as StreamInfo<channels, rate, float>");
@@ -530,7 +530,6 @@ inline constexpr std::array<std::string_view, 2> RING_TYPE_NAMES{"EventRing", "S
                                     "and its rate, above 0",
                                     arguments.front(), arguments.at(1)));
     }
-    return {.channel_count = channel_count, .rate = rate};
 }
 
 // A stream's line, from its name on: `using Name = StreamInfo<channels, rate, float>;`.
@@ -545,7 +544,7 @@ inline constexpr std::array<std::string_view, 2> RING_TYPE_NAMES{"EventRing", "S
                   "the reader reads `using` for a stream alone, written as `using "
                   "Name = StreamInfo<channels, rate, float>;`");
     }
-    stream.stream = stream_of_arguments(take_template_arguments(reader, source), stream.line);
+    refuse_unless_stream_arguments(take_template_arguments(reader, source), stream.line);
     expect(reader, ";");
     return stream;
 }
@@ -832,11 +831,12 @@ struct CoreBeingRead {
     std::vector<PendingInput> buffer_inputs;  // the inputs that read a buffer of this core
 };
 
-// The stream that a declaration has its processor start: the one of the file's streams that its
-// type names where it takes that stream, or a stream written out there.
-[[nodiscard]] inline GraphStream stream_started_by(const ReadDeclaration& declaration,
-                                                   const ProcessorDescription& type,
-                                                   const std::vector<ReadStream>& streams) {
+// Refuses a declaration whose type doesn't name, where its processor takes the stream it starts,
+// one of the file's streams, a StreamInfo written out, or the parameter's own name, which the
+// writer leaves in a pipeline kept unfinished. The stream's values follow from the options.
+inline void refuse_unless_stream_named(const ReadDeclaration& declaration,
+                                       const ProcessorDescription& type,
+                                       const std::vector<ReadStream>& streams) {
     const auto stream_parameter =
         std::ranges::find(type.template_parameters, OUTPUT_STREAM_PARAMETER_NAME,
                           [](const char* parameter) { return template_parameter_name(parameter); });
@@ -847,14 +847,14 @@ struct CoreBeingRead {
                                                 declaration.variable_name));
     }
     const std::string& argument = declaration.template_arguments.at(stream_index);
-    const auto stream = std::ranges::find(streams, argument, &ReadStream::name);
-    if (stream != streams.end()) {
-        return stream->stream;
+    if (argument == OUTPUT_STREAM_PARAMETER_NAME ||
+        std::ranges::contains(streams, argument, &ReadStream::name)) {
+        return;
     }
     if (!argument.starts_with("StreamInfo<")) {
         refuse_at(declaration.line, std::format("`{}` names no stream of this file", argument));
     }
-    return stream_of_arguments(type_arguments(argument), declaration.line);
+    refuse_unless_stream_arguments(type_arguments(argument), declaration.line);
 }
 
 // Refuses a processor's option whose value names one of the file's streams, e.g. a rate written
@@ -1000,6 +1000,9 @@ inline void add_processor_to_graph(GraphBeingRead& being_read, const ReadDeclara
     }
     std::vector<std::string> option_values = option_values_of(declaration, type);
     refuse_option_that_names_stream(declaration, option_values, streams);
+    if (type.starts_stream) {
+        refuse_unless_stream_named(declaration, type, streams);
+    }
     const ProcessorId processor_id =
         graph.add_processor(type, {.core_number = core_number, .next_processor = std::nullopt});
     GraphProcessor* processor = graph.find_processor(processor_id);
@@ -1008,9 +1011,6 @@ inline void add_processor_to_graph(GraphBeingRead& being_read, const ReadDeclara
     }
     processor->name = declaration.variable_name;
     processor->option_values = std::move(option_values);
-    if (type.starts_stream) {
-        processor->stream = stream_started_by(declaration, type, streams);
-    }
     read_slot_lists_into(being_read, declaration, type, processor_id);
 }
 

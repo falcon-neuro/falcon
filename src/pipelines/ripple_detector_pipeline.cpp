@@ -21,8 +21,9 @@ EventRing<Ripple, 1, 64> ripples_ring_to_core8{"ripples_ring_to_core8"};
 
 void core4() {
     // Processors
-    SignalGenerator<RippleTestStream,
-                    {.waveform = Waveform::RippleBursts, .frequency = 2, .amplitude = 100}>
+    SignalGenerator<
+        RippleTestStream,
+        {.last_channel = 3, .waveform = Waveform::RippleBursts, .frequency = 2, .amplitude = 100}>
         signal_generator{"signal_generator"};
 
     while (next_pass()) {

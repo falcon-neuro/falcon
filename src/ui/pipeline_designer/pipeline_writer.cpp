@@ -419,10 +419,10 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
 [[nodiscard]] inline std::string stream_declarations_of(const PipelineGraph& graph) {
     std::string declarations;
     for (const GraphProcessor& processor : graph.processors) {
-        if (processor.stream.has_value()) {
-            declarations += std::format(
-                "using {} = StreamInfo<{}, {}, float>;\n", stream_name_of(processor.name),
-                processor.stream->channel_count, rate_text_of(processor.stream->rate));
+        if (const std::optional<GraphStream> stream = stream_started_by(processor)) {
+            declarations += std::format("using {} = StreamInfo<{}, {}, float>;\n",
+                                        stream_name_of(processor.name), stream->channel_count,
+                                        rate_text_of(stream->rate));
         }
     }
     return declarations;
@@ -642,7 +642,8 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
         std::optional<std::string> given;
         if (parameter_name == OPTIONS_PARAMETER_NAME) {
             given = options_text(processor);
-        } else if (parameter_name == OUTPUT_STREAM_PARAMETER_NAME && processor.stream.has_value()) {
+        } else if (parameter_name == OUTPUT_STREAM_PARAMETER_NAME &&
+                   stream_started_by(processor).has_value()) {
             given = stream_name_of(processor.name);
         }
         arguments.push_back({.parameter_name = std::string(parameter_name), .text = given});
@@ -1113,30 +1114,21 @@ struct RingPlace {
 // that starts no stream.
 [[nodiscard]] inline std::optional<PipelineProblem> refusal_of_stream(
     const PipelineGraph& graph, const GraphProcessor& processor) {
-    if (processor.type->starts_stream != processor.stream.has_value()) {
-        return PipelineProblem{
-            .title = "A stream is missing or one too many",
-            .body =
-                std::format("a {} {}, and the graph holds {} for it", processor.type->name,
-                            processor.type->starts_stream ? "starts a stream" : "starts no stream",
-                            processor.stream.has_value() ? "one" : "none"),
-            .processor_name = processor.name,
-        };
-    }
-    if (!processor.stream.has_value()) {
+    if (!processor.type->starts_stream) {
         return std::nullopt;
     }
-    const bool is_rate_usable = std::isfinite(processor.stream->rate) && processor.stream->rate > 0;
-    if (processor.stream->channel_count < 1 || !is_rate_usable) {
+    if (!stream_started_by(processor).has_value()) {
         return PipelineProblem{
-            .title = "A stream's values are out of range",
-            .body = "its stream needs one channel at least and a rate above 0",
+            .title = "Its stream can't be worked out",
+            .body =
+                "its first and last channel must be whole numbers, the first 0 or more and the "
+                "last not before the first, and its sampling rate a number above 0",
             .processor_name = processor.name,
         };
     }
     const std::string stream_name = stream_name_of(processor.name);
     for (const GraphProcessor& other : graph.processors) {
-        if (other.id != processor.id && other.stream.has_value() &&
+        if (other.id != processor.id && other.type->starts_stream &&
             stream_name_of(other.name) == stream_name) {
             return PipelineProblem{
                 .title = "Two streams would get one name",

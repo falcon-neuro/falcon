@@ -121,7 +121,6 @@ public:
         take_new_run_lines();
         const float row_gap = ImGui::GetStyle().ItemSpacing.y;
         const float bar_height = ImGui::GetFrameHeight() + (2.0f * bar_vertical_padding);
-        // Between a bar of buttons at the top and a bar at the bottom that says how things went.
         const float height_between_bars = whole_space.y - (2.0f * (bar_height + row_gap));
         // The Log panel leaves the cores' area a height worth working in, also in a low window.
         const float log_panel_frame = row_gap + panel_edge_width;
@@ -231,7 +230,7 @@ public:
             render_log_panel_edge(whole_space.x);
             render_log_panel(ImVec2(whole_space.x, log_panel_height_));
         }
-        render_bottom_bar(pipeline_state, ImVec2(whole_space.x, bar_height));
+        render_bottom_bar(ImVec2(whole_space.x, bar_height));
         ImGui::PopStyleVar();
         remove_requested_processor();
         keep_pipeline_if_changed();
@@ -623,8 +622,8 @@ private:
         build_.start(std::move(*written), *directory_);
     }
 
-    // The bar at the top of the window, which holds the buttons at its right end: Compile, which
-    // can't be clicked while a compilation runs. Its left end is kept for a menu.
+    // The bar at the top of the window: the way back to the pipelines and the pipeline's name at
+    // its left end, and the pipeline's state, its lamp, Compile and Run at its right end.
     void render_top_bar(const PipelineState& state, ImVec2 size) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padding, bar_vertical_padding));
         // ImGui's flags are signed ints by its API
@@ -653,27 +652,45 @@ private:
         name_last_item_for_ui_driver({"top_bar", "pipeline_name"});
         ImGui::SameLine();
         // One button starts the pipeline and stops it again: it never offers both.
-        const char* const run_label = is_running ? "Stop" : "Run";
-        const char* const compile_label = "Compile";
-        const float frame_padding = 2.0f * ImGui::GetStyle().FramePadding.x;
-        const float run_width = ImGui::CalcTextSize(run_label).x + frame_padding;
-        const float compile_width = ImGui::CalcTextSize(compile_label).x + frame_padding;
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - run_width -
-                             ImGui::GetStyle().ItemSpacing.x - compile_width);
+        const std::string start_label = std::format("{} Run", icon("play-fill"));
+        const std::string stop_label = std::format("{} Stop", icon("stop-fill"));
+        const std::string& run_label = is_running ? stop_label : start_label;
+        const std::string compile_label = std::format("{} Compile", icon("hammer-fill"));
+        const BarState bar_state = bar_state_of(state);
+        const ImGuiStyle& style = ImGui::GetStyle();
+        const float frame_padding = 2.0f * style.FramePadding.x;
+        const float compile_width = ImGui::CalcTextSize(compile_label.c_str()).x + frame_padding;
+        // Run keeps the width of its longer word, so that Compile never moves under the mouse.
+        const float run_width = std::max(ImGui::CalcTextSize(start_label.c_str()).x,
+                                         ImGui::CalcTextSize(stop_label.c_str()).x) +
+                                frame_padding;
+        const float state_width =
+            ImGui::CalcTextSize(bar_state.text).x + style.ItemSpacing.x + ImGui::GetFrameHeight();
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
+                             state_width - style.ItemSpacing.x - compile_width -
+                             style.ItemSpacing.x - run_width);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(bar_state.text);
+        name_last_item_for_ui_driver({"top_bar", "state"});
+        ImGui::SameLine();
+        render_state_lamp(bar_state);
+        name_last_item_for_ui_driver({"top_bar", "state_lamp"});
+        ImGui::SameLine();
+        // A compilation would replace the executable under the run that uses it.
+        ImGui::BeginDisabled(is_compiling || is_running);
+        const bool is_compile_asked_for = instrument_key(compile_label.c_str());
+        ImGui::EndDisabled();
+        name_last_item_for_ui_driver({"top_bar", "compile"});
+        ImGui::SameLine();
         // A run that is stopping can't be stopped again, and only the pipeline that was compiled
         // from the graph as it stands is run.
         const bool is_run_button_usable = is_running ? state.run != RunState::Stopping
                                                      : (state.is_compiled_current && !is_compiling);
         ImGui::BeginDisabled(!is_run_button_usable);
-        const bool is_run_button_clicked = instrument_key(run_label);
+        const bool is_run_button_clicked =
+            instrument_key(run_label.c_str(), ImVec2(run_width, 0.0f));
         ImGui::EndDisabled();
         name_last_item_for_ui_driver({"top_bar", "run"});
-        ImGui::SameLine();
-        // A compilation would replace the executable under the run that uses it.
-        ImGui::BeginDisabled(is_compiling || is_running);
-        const bool is_compile_asked_for = instrument_key(compile_label);
-        ImGui::EndDisabled();
-        name_last_item_for_ui_driver({"top_bar", "compile"});
         ImGui::PopStyleColor(3);
         ImGui::EndChild();
         ImGui::PopStyleVar();
@@ -696,9 +713,9 @@ private:
         }
     }
 
-    // What the bar at the bottom says of the pipeline, and in which colour: amber while something
-    // is going on, red after a failure, green while the pipeline runs, blue for one that is
-    // compiled and ready to run, and grey before any of it.
+    // What the top bar says of the pipeline, and in which colour: amber while something is going
+    // on, red after a failure, green while the pipeline runs, blue for one that is compiled and
+    // ready to run, and grey before any of it.
     struct BarState {
         const char* text = "";
         ImVec4 colour;
@@ -755,9 +772,8 @@ private:
     }
 
     // The bar at the bottom of the window: a warning with the number of problems, which opens
-    // and closes the Problems panel, and how the last compilation went, in that state's colour.
-    void render_bottom_bar(const PipelineState& state, ImVec2 size) {
-        const BarState bar_state = bar_state_of(state);
+    // and closes the Problems panel, the Log key, and why the graph couldn't be saved.
+    void render_bottom_bar(ImVec2 size) {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, PANEL_COLOUR);
         ImGui::PushStyleColor(ImGuiCol_Text, TEXT_COLOUR);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
@@ -776,12 +792,6 @@ private:
         }
         name_last_item_for_ui_driver({"bottom_bar", "log"});
         render_item_tooltip("Show or hide what the running pipeline writes.");
-        ImGui::SameLine();
-        render_state_lamp(bar_state);
-        ImGui::SameLine();
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(bar_state.text);
-        name_last_item_for_ui_driver({"bottom_bar", "state"});
         if (!keeping_note_.empty()) {
             ImGui::SameLine(0.0f, 2.0f * padding);
             ImGui::AlignTextToFramePadding();
@@ -1585,7 +1595,7 @@ private:
         const float line_height = ImGui::GetTextLineHeight();
         const float spacing = ImGui::GetStyle().ItemSpacing.y;
         float height = (2.0f * block_padding.y) + (2.0f * line_height) + spacing;
-        if (processor.stream.has_value()) {
+        if (processor.type->starts_stream) {
             height += spacing + line_height;
         }
         if (!has_rows) {
@@ -1670,11 +1680,12 @@ private:
     }
 
     // The stream a processor starts, in short, as a line under the block's name. A click on it
-    // opens the panel that edits it.
+    // opens the panel of the options it follows from.
     void render_block_stream(const GraphProcessor& processor) {
-        if (!processor.stream.has_value()) {
+        if (!processor.type->starts_stream) {
             return;
         }
+        const std::optional<GraphStream> stream = stream_started_by(processor);
         // Under the type and the name, right of the icon's room.
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room_of_block_icon);
         ImGui::BeginGroup();
@@ -1683,7 +1694,8 @@ private:
         ImGui::PopStyleColor();
         ImGui::SameLine(0.0f, 0.0f);
         const std::string stream_shown = text_cut_to_width(
-            std::format("{} ch, {} Hz", processor.stream->channel_count, processor.stream->rate),
+            stream.has_value() ? std::format("{} ch, {} Hz", stream->channel_count, stream->rate)
+                               : std::string("unknown"),
             ImGui::GetContentRegionAvail().x);
         ImGui::TextUnformatted(stream_shown.c_str());
         ImGui::EndGroup();
@@ -1797,10 +1809,7 @@ private:
         ImGui::PopStyleColor();
         render_panel_divider();
 
-        if (processor->stream.has_value()) {
-            render_stream_inputs(*processor->stream);
-        }
-        if (processor->type->options.empty() && !processor->stream.has_value()) {
+        if (processor->type->options.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, faint_colour);
             ImGui::TextUnformatted("This processor has no options.");
             ImGui::PopStyleColor();
@@ -1937,19 +1946,6 @@ private:
         draw_last_item_as_sunken();
     }
 
-    // The number that a text is, or none when the text is anything but one plain number.
-    template <typename Number>
-    [[nodiscard]] static std::optional<Number> number_written_as(std::string_view text) {
-        Number number{};
-        const char* const text_begin = std::to_address(text.begin());
-        const char* const text_end = std::to_address(text.end());
-        const std::from_chars_result result = std::from_chars(text_begin, text_end, number);
-        if (result.ec != std::errc{} || result.ptr != text_end) {
-            return std::nullopt;
-        }
-        return number;
-    }
-
     [[nodiscard]] static bool is_decimal_option(const OptionDescription& option) {
         const std::string_view type = option.type;
         return type == "double" || type == "float";
@@ -2011,8 +2007,8 @@ private:
         ImGui::PopStyleColor(7);
     }
 
-    // What a number box is called to the UI's driver, e.g. "options_panel/stream" and
-    // "channel_count": its two step buttons are named after it.
+    // What a number box is called to the UI's driver, e.g. "options_panel/input" and
+    // "threshold": its two step buttons are named after it.
     struct NumberBoxName {
         std::string_view panel_part;
         std::string_view box;
@@ -2132,51 +2128,6 @@ private:
             }
         }
         return value == option.default_value;
-    }
-
-    // In the options panel, the two values of the stream a processor starts, each in a box that
-    // takes a number: a channel count of 1 at least, and a rate above 0.
-    static void render_stream_inputs(GraphStream& stream) {
-        render_panel_section_title("Stream");
-        render_panel_note(
-            "What this processor gives. Every processor that takes its samples, directly or "
-            "through others, works with the same channel count and rate.");
-        ImGui::Dummy(ImVec2(0.0f, gap_between_options));
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, input_colour);
-        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, input_hovered_colour);
-        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, input_active_colour);
-
-        ImGui::PushID("channel_count");
-        ImGui::TextUnformatted("channel count");
-        std::string channel_count_text = std::format("{}", stream.channel_count);
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        render_number_box(channel_count_text, stream.channel_count,
-                          {.panel_part = "options_panel/stream", .box = "channel_count"});
-        name_last_item_for_ui_driver({"options_panel", "stream", "channel_count"});
-        if (const std::optional<int> channel_count = number_written_as<int>(channel_count_text);
-            channel_count.has_value() && *channel_count >= 1) {
-            stream.channel_count = *channel_count;
-        }
-        render_panel_note("How many channels each sample holds. 1 at least.");
-        ImGui::PopID();
-        ImGui::Dummy(ImVec2(0.0f, gap_between_options));
-
-        ImGui::PushID("rate");
-        ImGui::TextUnformatted("rate");
-        std::string rate_text = std::format("{}", stream.rate);
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        render_number_box(rate_text, stream.rate,
-                          {.panel_part = "options_panel/stream", .box = "rate"});
-        name_last_item_for_ui_driver({"options_panel", "stream", "rate"});
-        if (const std::optional<double> rate = number_written_as<double>(rate_text);
-            rate.has_value() && *rate > 0.0) {
-            stream.rate = *rate;
-        }
-        render_panel_note("How many samples of each channel a second, in Hz. Above 0.");
-        ImGui::PopID();
-
-        ImGui::PopStyleColor(3);
-        render_panel_divider();
     }
 
     static void render_faint_wrapped(const char* text) {

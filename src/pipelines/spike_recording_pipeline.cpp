@@ -21,7 +21,9 @@ EventRing<Spikes<TestStream>, 1, 64> spike_detector_output_ring_to_core8{
 
 void core4() {
     // Processors
-    SignalGenerator<TestStream, {.waveform = Waveform::Square, .frequency = 5, .amplitude = 100}>
+    SignalGenerator<
+        TestStream,
+        {.last_channel = 69, .waveform = Waveform::Square, .frequency = 5, .amplitude = 100}>
         signal_generator{"signal_generator"};
 
     // Connections

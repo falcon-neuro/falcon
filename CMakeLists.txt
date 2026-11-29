@@ -250,20 +250,27 @@ target_include_directories(falcon_pipeline PRIVATE src)
 target_link_libraries(falcon_pipeline PRIVATE pthread rt uring ${FALCON_EXTENSION_TARGETS})
 set_target_properties(falcon_pipeline PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
 
-# Profile builds also write the disassembly of falcon's own code to <build dir>/output/falcon.S.
-# GNU objdump, not llvm-objdump: Disassembly Explorer can't read llvm-objdump's "; file:line" markers.
-if(CMAKE_BUILD_TYPE STREQUAL "Profile")
-    find_program(GNU_OBJDUMP NAMES objdump REQUIRED)
-    set(FALCON_DISASSEMBLY_FILE "${CMAKE_BINARY_DIR}/output/falcon.S")
-    cmake_path(GET FALCON_DISASSEMBLY_FILE PARENT_PATH FALCON_DISASSEMBLY_DIRECTORY)
-    add_custom_command(
-        OUTPUT ${FALCON_DISASSEMBLY_FILE}
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${FALCON_DISASSEMBLY_DIRECTORY}
-        COMMAND ${GNU_OBJDUMP} -d -l -C -M intel --insn-width=15 $<TARGET_OBJECTS:falcon> > ${FALCON_DISASSEMBLY_FILE}
-        DEPENDS falcon
-        COMMAND_EXPAND_LISTS
-        VERBATIM
-        COMMENT "Disassembling falcon into ${FALCON_DISASSEMBLY_FILE}"
+# Any one pipeline file built without the app, for the editor's launch configurations
+# (scripts/build_pipeline_file.sh). The source is one line that includes that file, so that the
+# debugger's lines are the file's own and its breakpoints are hit. -O3 is the code that pipelines
+# run with; -Og steps as the source reads. Neither is built with the rest.
+set(FALCON_DEBUG_PIPELINE_SOURCE "${CMAKE_BINARY_DIR}/debug_pipeline/pipeline.cpp")
+set_source_files_properties(${FALCON_DEBUG_PIPELINE_SOURCE} PROPERTIES GENERATED TRUE)
+function(falcon_add_debug_pipeline target_name optimisation_flag)
+    add_executable(${target_name} EXCLUDE_FROM_ALL ${FALCON_DEBUG_PIPELINE_SOURCE})
+    # GCC takes the last -O it is given, so this one overrides the build type's.
+    target_compile_options(${target_name} PRIVATE
+        $<TARGET_PROPERTY:falcon,COMPILE_OPTIONS>
+        ${optimisation_flag}
+        -g
     )
-    add_custom_target(falcon_disassembly ALL DEPENDS ${FALCON_DISASSEMBLY_FILE})
-endif()
+    target_compile_definitions(${target_name} PRIVATE
+        $<TARGET_PROPERTY:falcon,COMPILE_DEFINITIONS>
+    )
+    target_link_options(${target_name} PRIVATE $<TARGET_PROPERTY:falcon,LINK_OPTIONS>)
+    target_include_directories(${target_name} PRIVATE src)
+    target_link_libraries(${target_name} PRIVATE pthread rt uring ${FALCON_EXTENSION_TARGETS})
+    set_target_properties(${target_name} PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
+endfunction()
+falcon_add_debug_pipeline(falcon_debug_pipeline -O3)
+falcon_add_debug_pipeline(falcon_debug_pipeline_og -Og)

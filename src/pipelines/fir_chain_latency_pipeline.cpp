@@ -28,6 +28,8 @@ void core1() {
     // A phase step of 0 puts the same wave on every channel, so all channels cross on one sample.
     SignalGenerator<LatencyStream,
                     {
+                        .last_channel = 9999,
+                        .sampling_rate = 40000,
                         .waveform = Waveform::Square,
                         .frequency = 47,
                         .amplitude = 900,
