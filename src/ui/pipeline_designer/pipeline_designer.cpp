@@ -655,7 +655,7 @@ private:
         const std::string start_label = std::format("{} Run", icon("play-fill"));
         const std::string stop_label = std::format("{} Stop", icon("stop-fill"));
         const std::string& run_label = is_running ? stop_label : start_label;
-        const std::string compile_label = std::format("{} Compile", icon("hammer-fill"));
+        const std::string compile_label = std::format("{} Compile", icon("settings-3-fill"));
         const BarState bar_state = bar_state_of(state);
         const ImGuiStyle& style = ImGui::GetStyle();
         const float frame_padding = 2.0f * style.FramePadding.x;

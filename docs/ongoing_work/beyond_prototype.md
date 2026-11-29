@@ -169,9 +169,6 @@ Recordings need proper file formats, such as NWB. Decided: later, since supporti
 A plan for the user experience of the whole Falcon app on Debian, including where its files go: each run's directory (under its pipeline's, see **Each run writes into a directory of its own** in engine.md), experiments, settings and the installed program, e.g. following the XDG base directories.
 - An idea: one directory per pipeline, `~/falcon/<pipeline name>/`, holding its `pipeline.cpp` and assets, with its runs in `runs/`. Taken up for the prototype on 21 November 2026: see **A pipeline's directory** in the open questions of generator.md. A run's directory is named by its date and time, or by a name the user gives it (e.g. `without_calcium_blockers`); if that name is taken, Falcon offers to add a number or the date and time.
 
-### Privileges
-The engine program runs as the user instead of with `sudo`, holding only the privileges it needs as Linux file capabilities on the program (`setcap`), e.g. `CAP_SYS_RAWIO` for the PCIe card's I/O ports and `CAP_SYS_NICE` for SCHED_FIFO. Then `~` is the user's home and a run's files are the user's (see **Each run writes into a directory of its own** in engine.md). Catch: a file capability belongs to the built file, so every newly compiled engine program must get it again, which itself needs root (e.g. once per build through `pkexec`).
-
 ### Group masks
 An event about groups of channels, e.g. which tetrodes spiked on a sample. Until a processor decides per group itself, a consumer derives it from the channel mask (see **Detection events are channel masks** in engine.md) with an AND per group. Once one does, e.g. a detector that blocks a whole tetrode after it spikes, a mask with one bit per group becomes a second mask type.
 
@@ -378,14 +375,14 @@ Tracked in website.md (**Documentation from the code**), with every other task o
 From the former TODO.md. Its other tasks are now part of engine.md.
 
 - **A:**  Refactor Falcon engine
-    1. Detect CPU microarch on the fly and change grub settings to isolate all cores but one for Falcon.
+    1. Moved to machine_setup.md (**Isolated cores** under **Tasks**).
     2. Advanced, later: benchmark each processor on the target machine with synthetic data (at the configured channel count), so the UI can show whether each core keeps up before the graph runs. Needs careful design, since other programs running on the machine (e.g. a browser) skew the results.
     3. Advanced, later: track how many slots each ring actually uses during a run, and log a hint when it's far below its size (e.g. only 2 of 64 used → shrink to 4), since oversized rings waste cache.
-    4. Check the UDP receive buffer limit (`net.core.rmem_max`) at startup. Debian's default (212992) caps socket buffers at ~416 KiB, only a few ms of Neuropixels data, so any short receiver stall makes the kernel drop packets where Falcon can't see them. If it's below 32 MiB, Falcon asks the user, and on approval sets it immediately and persists it in `/etc/sysctl.d/` (needs root, e.g. via pkexec), so users never set it by hand.
-    5. Turn off interrupt batching (coalescing) on the network card that receives acquisition data. Batching makes packets sent 33 µs apart reach Falcon two or three at a time and adds a delay of its own (e.g. `ethtool -C <nic> adaptive-rx off rx-usecs 0 rx-frames 1`). Before Falcon turns it off itself, the UI checks the card and shows a visual warning when batching is on. That replaces the console message network inputs print when built (`src/core/misc.cpp`, see **Machine setup** in engine.md).
+    4. Moved to machine_setup.md (**UDP receive buffer** under **Tasks**).
+    5. Moved to machine_setup.md (**Interrupt batching** under **Tasks**).
     6. Advanced, later: kernel bypass for network inputs (AF_XDP, or DPDK). The card writes packets straight into Falcon's memory with no kernel copy, and checking for a packet is a memory read, so an input can live in a processing core's loop instead of on its own core. AF_XDP can take only the UDP data and leave the TCP control connection to the kernel. Catches: an `electrodePacket` is 10,056 bytes, bigger than a 9,000-byte jumbo frame, so either Falcon reassembles the IP fragments or the sender sends smaller packets. Also, the card's receive ring becomes the buffer that has to prevent packet loss.
-    7. Pin the acquisition network card's interrupts (`/proc/irq/<n>/smp_affinity_list`) off the processing cores: every queue's, since which queue gets the data depends on the sender's port (see **Machine setup** in engine.md). Open: OS core or the input's own core. While xipplib receives the packets, an OS core, where its thread runs.
-    8. Turn off deep idle states (`/sys/devices/system/cpu/cpu<n>/cpuidle/state<k>/disable`) on Falcon cores that block; waking takes tens of µs.
+    7. Moved to machine_setup.md (**Interrupts off the processing cores** under **Tasks**).
+    8. Moved to machine_setup.md (**Deep idle states** under **Tasks**).
 - **C:** JIT: moved to **Tasks** in generator.md.
 - **D:** UI
     1. Make scientifically accurate multichannel viewer that never drops a frame and up to modern neuroscience ephys standards. UI should be at least as good as other ephys software, such as Cheetah, SpikeGlx, OpenEphys, Plexon, Trellis and more.
