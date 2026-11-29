@@ -22,7 +22,7 @@
 			"problemMatcher": []
 		},
 		{
-			"label": "build selected file as pipeline",
+			"label": "build pipeline",
 			"type": "shell",
 			"command": "sh",
 			"args": [
@@ -37,7 +37,7 @@
 			}
 		},
 		{
-			"label": "build selected file as pipeline, -Og",
+			"label": "build pipeline -Og",
 			"type": "shell",
 			"command": "sh",
 			"args": [

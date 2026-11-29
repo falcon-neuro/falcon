@@ -60,7 +60,7 @@ if [ "$(printf '%s\n' "$pipeline_producers" | wc -l)" -ne 1 ]; then
 fi
 optimisation_flag=$(printf '%s\n' "$pipeline_producers" | grep -o -- ' -O[^ ]*' | tail -n 1 | tr -d ' ')
 if [ "$optimisation_flag" != "-O3" ]; then
-    echo "disassemble_last_pipeline.sh: $newest_program was built with ${optimisation_flag:-no -O}, not the -O3 that pipelines run with; build it with \"Debug selected file as pipeline\" or the app's Compile first" >&2
+    echo "disassemble_last_pipeline.sh: $newest_program was built with ${optimisation_flag:-no -O}, not the -O3 that pipelines run with; build it with \"Debug pipeline\" or the app's Compile first" >&2
     exit 1
 fi
 

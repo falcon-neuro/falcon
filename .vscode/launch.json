@@ -1,5 +1,12 @@
 {
     "version": "0.2.0",
+    "inputs": [
+        {
+            "id": "processId",
+            "type": "promptString",
+            "description": "PID of the running UI or pipeline (pgrep -x falcon, pgrep -x pipeline)"
+        }
+    ],
     "configurations": [
         {
             "name": "Debug UI",
@@ -12,35 +19,61 @@
             "console": "integratedTerminal"
         },
         {
+            // Attaches to an already running UI, found by its binary path.
+            // Needs ptrace permission: same user and kernel.yama.ptrace_scope=0, or root.
+            "name": "Attach to UI",
+            "type": "lldb-dap",
+            "request": "attach",
+            "program": "${workspaceFolder}/build/output/falcon"
+        },
+        {
             // Builds the file open in the editor as a pipeline, with the -O3 that pipelines run
             // with, and runs it without the UI. Its runs are written to build/runs/.
-            "name": "Debug selected file as pipeline",
+            // At -O3 a line may have hardly any code of its own, e.g. the one that opens an inlined
+            // process(), so a breakpoint there may never be hit; -Og keeps far fewer such lines.
+            "name": "Debug pipeline",
             "type": "lldb-dap",
             "request": "launch",
             "program": "${workspaceFolder}/build/falcon_debug_pipeline",
             "args": [],
             "cwd": "${workspaceFolder}/build",
-            "preLaunchTask": "build selected file as pipeline",
+            "preLaunchTask": "build pipeline",
             "console": "integratedTerminal"
         },
         {
             // The same at -Og, whose stepping follows the source and keeps most variables.
-            "name": "Debug selected file as pipeline, -Og",
+            "name": "Debug pipeline -Og",
             "type": "lldb-dap",
             "request": "launch",
             "program": "${workspaceFolder}/build/falcon_debug_pipeline_og",
             "args": [],
             "cwd": "${workspaceFolder}/build",
-            "preLaunchTask": "build selected file as pipeline, -Og",
+            "preLaunchTask": "build pipeline -Og",
             "console": "integratedTerminal"
         },
         {
-            // Attaches to an already running falcon, found by its binary path.
-            // Needs ptrace permission: same user and kernel.yama.ptrace_scope=0, or root.
-            "name": "Attach to running Falcon",
+            // Attaches to the running process named "pipeline", the program in a pipeline's folder,
+            // whether the UI started it or not.
+            // lldb stops every thread for the moment it attaches, and at every breakpoint, so a
+            // hardware input may drop samples then. The pipeline's own lines are read from the
+            // build's copy of pipeline.cpp, which the UI's next Compile replaces.
+            "name": "Attach to pipeline",
             "type": "lldb-dap",
             "request": "attach",
-            "program": "${workspaceFolder}/build/output/falcon"
+            "attachCommands": [
+                "process attach --name pipeline"
+            ]
+        },
+        {
+            // Attaches to the UI or to a pipeline, e.g. when several run. A pipeline's caveats are
+            // those of "Attach to pipeline".
+            "name": "Attach by PID",
+            "type": "lldb-dap",
+            "request": "attach",
+            // The prompt returns a string and "pid" requires a number, so attach through an lldb command.
+            "attachCommands": [
+                "process attach --pid ${input:processId}"
+            ]
         }
     ]
 }
