@@ -113,7 +113,7 @@ struct SignalGenerator {
 
     // Runs on the core's own thread, so it sets that thread's timer slack: Linux lets a normal
     // thread's sleep end up to 50 µs late, longer than a whole period at 30 kHz.
-    explicit SignalGenerator(ProcessorName processor_name) : name(processor_name) {
+    explicit SignalGenerator(ProcessorName processor_name) : name(processor_name, this) {
         if (prctl(PR_SET_TIMERSLACK, 1UL) != 0) {
             fail(name, "can't set the thread's timer slack");
         }

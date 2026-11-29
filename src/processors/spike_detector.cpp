@@ -38,7 +38,7 @@ struct SpikeDetector {
         EventOutputBuffer<Spikes<InputStreamInfo>, 1> output;
     };
 
-    explicit SpikeDetector(ProcessorName processor_name) : name(processor_name) {}
+    explicit SpikeDetector(ProcessorName processor_name) : name(processor_name, this) {}
 
     RegisteredName name;
 

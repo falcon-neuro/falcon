@@ -62,7 +62,7 @@ struct IirFilter {
         SampleOutputBuffer<InputStreamInfo> output;
     };
 
-    explicit IirFilter(ProcessorName processor_name) : name(processor_name) {}
+    explicit IirFilter(ProcessorName processor_name) : name(processor_name, this) {}
 
     RegisteredName name;
 

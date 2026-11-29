@@ -140,7 +140,7 @@ struct NeuralynxInput {
         SampleOutputBuffer<OutputStreamInfo> output;
     };
 
-    explicit NeuralynxInput(ProcessorName processor_name) : name(processor_name) {
+    explicit NeuralynxInput(ProcessorName processor_name) : name(processor_name, this) {
         constexpr double milliseconds_per_second = 1000;
         no_data_warning_ticks_ = static_cast<u64>(options.no_data_warning_milliseconds /
                                                   milliseconds_per_second * tsc_ticks_per_second);

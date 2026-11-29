@@ -64,7 +64,7 @@ struct NeuralynxStreamer {
         SampleInputBuffer<InputStreamInfo> input;
     };
 
-    explicit NeuralynxStreamer(ProcessorName processor_name) : name(processor_name) {
+    explicit NeuralynxStreamer(ProcessorName processor_name) : name(processor_name, this) {
         socket_.open(name);
         destination_.sin_family = AF_INET;
         // In network byte order, the reverse of x86's.

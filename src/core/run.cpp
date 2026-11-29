@@ -22,6 +22,7 @@
 #include <format>
 #include <initializer_list>
 #include <latch>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -33,6 +34,8 @@
 #include <typeinfo>
 #include <utility>
 #include <vector>
+#include "input_processors.cpp"
+#include "multiple_inputs_words.cpp"
 #include "rings.cpp"
 #include "run_log_lines.cpp"
 
@@ -54,22 +57,41 @@ thread_local int core_number_of_this_thread = -1;  // set by run_on_cores()
 std::mutex registered_names_mutex;
 std::vector<std::string_view> registered_names;
 
+// The input processors that exist, each with the core whose thread built it. Guarded by
+// registered_names_mutex.
+struct BuiltInput {
+    std::string_view name;
+    int core_number = -1;
+};
+std::vector<BuiltInput> built_inputs;
+
 // A processor's `name` member. While it exists, no other processor can take the name, so every
 // line names one processor. It can't be copied, since a copy would register the name again.
 class RegisteredName {
 public:
-    explicit RegisteredName(ProcessorName name) : name_(name) {
+    // A processor passes itself, `name(processor_name, this)`, so that the engine learns from
+    // its type whether it is an input. Nothing else tells the engine a processor's type. The
+    // processor isn't built yet, so nothing of it is read. Not a pointer to const: GCC takes one
+    // for a read of the unbuilt processor and refuses to compile.
+    template <typename ProcessorType>
+    RegisteredName(ProcessorName name, ProcessorType* /*processor*/) : name_(name) {
         const std::string_view text = name.c_str();
         const std::scoped_lock lock(registered_names_mutex);
         if (std::ranges::contains(registered_names, text)) {
             throw std::runtime_error(std::format("two processors are named {}", text));
         }
         registered_names.push_back(text);
+        // A processor built outside a core's thread, e.g. in a test, belongs to no core.
+        if (is_input_processor<ProcessorType>() && core_number_of_this_thread >= 0) {
+            built_inputs.push_back({.name = text, .core_number = core_number_of_this_thread});
+        }
     }
 
     ~RegisteredName() {
         const std::scoped_lock lock(registered_names_mutex);
-        std::erase(registered_names, std::string_view(name_.c_str()));
+        const std::string_view text = name_.c_str();
+        std::erase(registered_names, text);
+        std::erase_if(built_inputs, [text](const BuiltInput& input) { return input.name == text; });
     }
 
     RegisteredName(const RegisteredName&) = delete;
@@ -260,6 +282,29 @@ std::filesystem::path run_directory_path;
 
 // --- Reporting ---
 
+// Main thread, once every core has built its processors: a core with more than one input runs at
+// the slowest one's rate, so the others lose data. The designer refuses such a pipeline; one
+// written by hand only gets this warning.
+void warn_of_cores_with_multiple_inputs() noexcept {
+    try {
+        std::map<int, std::vector<std::string>> input_names_by_core;
+        {
+            const std::scoped_lock lock(registered_names_mutex);
+            for (const BuiltInput& input : built_inputs) {
+                input_names_by_core[input.core_number].emplace_back(input.name);
+            }
+        }
+        for (const auto& [core_number, input_names] : input_names_by_core) {
+            if (input_names.size() > 1) {
+                log_engine(MessageType::Warning, "{}. {}", multiple_inputs_title(core_number),
+                           multiple_inputs_body(core_number, input_names));
+            }
+        }
+    } catch (...) {
+        log_engine(MessageType::Warning, "can't check whether a core holds more than one input");
+    }
+}
+
 // Main thread only.
 void report_ring_drops() noexcept {
     for (RingDropCounter* drop_counter = first_ring_drop_counter; drop_counter != nullptr;
@@ -333,6 +378,7 @@ void wait_for_stop_signal(const sigset_t& signals, std::span<MessageChannelReade
         const timespec timeout{.tv_sec = 0, .tv_nsec = 100'000'000};  // MESSAGE_INTERVAL_SECONDS
         const int signal_number = sigtimedwait(&signals, nullptr, &timeout);
         if (!is_running_reported && start_barrier->try_wait() && !has_startup_failed) {
+            warn_of_cores_with_multiple_inputs();
             log_engine(MessageType::Log, PIPELINE_IS_RUNNING_LINE);
             is_running_reported = true;
         }

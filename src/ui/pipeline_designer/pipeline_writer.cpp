@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "core/multiple_inputs_words.cpp"
 #include "core_layout.cpp"
 #include "pipeline_graph.cpp"
 #include "processor_list.cpp"
@@ -1379,18 +1380,6 @@ struct RingPlace {
     return std::nullopt;
 }
 
-// Names joined as a sentence lists them: "A or B", "A, B or C".
-[[nodiscard]] inline std::string listed_with_or(const std::vector<std::string>& names) {
-    std::string listed;
-    for (std::size_t name_index = 0; name_index < names.size(); ++name_index) {
-        if (name_index > 0) {
-            listed += name_index + 1 == names.size() ? " or " : ", ";
-        }
-        listed += names[name_index];
-    }
-    return listed;
-}
-
 // Why a core can't run its input processors, or none if it can: each input sets the rate of its
 // core's loop, so with two on a core the slower one sets it for both and the faster one falls
 // behind its data.
@@ -1405,18 +1394,9 @@ struct RingPlace {
     for (const GraphProcessor* const input : inputs) {
         names.push_back(input->name);
     }
-    const bool is_pair = inputs.size() == 2;
     return PipelineProblem{
-        .title = std::format("Multiple inputs on core {}", core.number),
-        .body = is_pair ? std::format("An input sets the rate of its core. With two on one core, "
-                                      "the slower input sets it for both, and the faster one loses "
-                                      "data. Move {} to another core.",
-                                      listed_with_or(names))
-                        : std::format("An input sets the rate of its core. With several on one "
-                                      "core, the slowest input sets it for all, and the faster "
-                                      "ones lose data. Keep one of {} on core {} and move the "
-                                      "others to other cores.",
-                                      listed_with_or(names), core.number),
+        .title = multiple_inputs_title(core.number),
+        .body = multiple_inputs_body(core.number, names),
         // A problem of the core: the panel would put one processor's name in front of the words,
         // which name every input of the core themselves.
         .processor_name = {},

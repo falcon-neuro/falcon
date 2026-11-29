@@ -29,7 +29,7 @@ struct EventGenerator {
         EventOutputBuffer<ScheduledEvent, 1> output;
     };
 
-    explicit EventGenerator(ProcessorName processor_name) : name(processor_name) {}
+    explicit EventGenerator(ProcessorName processor_name) : name(processor_name, this) {}
 
     RegisteredName name;
     std::chrono::steady_clock::time_point start;  // set on the first pass

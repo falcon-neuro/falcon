@@ -30,7 +30,7 @@ struct LifetimeReporter {
 
     struct Connections {};
 
-    explicit LifetimeReporter(ProcessorName processor_name) : name(processor_name) {
+    explicit LifetimeReporter(ProcessorName processor_name) : name(processor_name, this) {
         if constexpr (options.failure == TestFailure::InConstructor) {
             fail(name, "failed in its constructor on purpose");
         } else {
@@ -95,7 +95,7 @@ struct RepeatedWarner {
     struct Connections {};
 
     explicit RepeatedWarner(ProcessorName processor_name)
-        : name(processor_name),
+        : name(processor_name, this),
           ticks_per_warning_(tsc_ticks_per_second / options.warnings_per_second) {}
 
     RegisteredName name;
@@ -135,7 +135,7 @@ enum class TestStage : std::uint8_t { Waiting, Running, Stopping };
 struct ArgumentLogger {
     struct Connections {};
 
-    explicit ArgumentLogger(ProcessorName processor_name) : name(processor_name) {}
+    explicit ArgumentLogger(ProcessorName processor_name) : name(processor_name, this) {}
 
     RegisteredName name;
 
@@ -211,7 +211,8 @@ struct SampleSource {
     };
 
     explicit SampleSource(ProcessorName processor_name)
-        : name(processor_name), ticks_per_sample_(tsc_ticks_per_second / OutputStreamInfo::rate) {}
+        : name(processor_name, this),
+          ticks_per_sample_(tsc_ticks_per_second / OutputStreamInfo::rate) {}
 
     ~SampleSource() { log(name, "output {} samples", output_count_); }
 
@@ -278,7 +279,7 @@ struct SlowSampleCounter {
     };
 
     explicit SlowSampleCounter(ProcessorName processor_name)
-        : name(processor_name),
+        : name(processor_name, this),
           busy_ticks_per_sample_(static_cast<u64>(
               options.milliseconds_per_sample / milliseconds_per_second * tsc_ticks_per_second)) {}
 

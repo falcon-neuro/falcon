@@ -13,8 +13,8 @@
 #endif
 #include "events.cpp"
 
-// Engine: an event's fields as a list, for whatever writes or shows events. It is the one place
-// that holds reflection, so that no other file needs any.
+// Engine: an event's fields as a list, for whatever writes or shows events. It holds the
+// reflection on events, so that no other file needs any.
 
 enum class FieldType : std::uint8_t {
     Bool,

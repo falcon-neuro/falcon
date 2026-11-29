@@ -42,7 +42,7 @@ struct PCIeParallelOutput {
     };
 
     explicit PCIeParallelOutput(ProcessorName processor_name)
-        : name(processor_name),
+        : name(processor_name, this),
           data_register_(find_card_data_register(processor_name)),
           control_register_(static_cast<unsigned short>(data_register_ + control_register_offset)) {
         log(name, "found the {} at I/O address {:#x}", card_name, data_register_);
