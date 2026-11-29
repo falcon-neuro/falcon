@@ -14,8 +14,9 @@ SampleRing<SparseTestStream, 64> signal_generator_output_ring_to_core5{
 
 void core4() {
     // Processors
-    SignalGenerator<SparseTestStream,
-                    {.waveform = Waveform::Square, .frequency = 1, .amplitude = 100}>
+    SignalGenerator<
+        SparseTestStream,
+        {.last_channel = 3, .waveform = Waveform::Square, .frequency = 1, .amplitude = 100}>
         signal_generator{"signal_generator"};
 
     while (next_pass()) {

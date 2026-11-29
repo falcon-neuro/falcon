@@ -1,10 +1,16 @@
 #pragma once
 #include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <format>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 #include "processor_list.cpp"
@@ -28,11 +34,24 @@ inline constexpr std::string_view IDENTIFIER_CHARACTERS =
            std::ranges::all_of(text, is_identifier_character);
 }
 
+// The number that a text is, or none when the text is anything but one plain number.
+template <typename Number>
+[[nodiscard]] std::optional<Number> number_written_as(std::string_view text) {
+    Number number{};
+    const char* const text_begin = std::to_address(text.begin());
+    const char* const text_end = std::to_address(text.end());
+    const std::from_chars_result result = std::from_chars(text_begin, text_end, number);
+    if (result.ec != std::errc{} || result.ptr != text_end) {
+        return std::nullopt;
+    }
+    return number;
+}
+
 // What a samples connection carries besides its samples, which are float32: how many channels,
-// and how many samples of each a second. A processor that starts a stream begins with these values.
+// and how many samples of each a second.
 struct GraphStream {
-    int channel_count = 32;
-    double rate = 30000.0;  // in Hz
+    int channel_count = 0;
+    double rate = 0.0;  // in Hz
 
     [[nodiscard]] bool operator==(const GraphStream&) const = default;
 };
@@ -43,9 +62,52 @@ struct GraphProcessor {
     std::string name;  // its variable's name in pipeline.cpp, unique in the pipeline
     int core_number = 0;
     std::vector<std::string> option_values;  // one per option of its type, as written
-    // The stream it starts, which the user sets; none for a processor that starts no stream.
-    std::optional<GraphStream> stream;
 };
+
+// The text of the value that a processor's options give this name: the option's value as written,
+// or the options' constant of that name. None when they have neither.
+[[nodiscard]] inline std::optional<std::string_view> option_or_constant_text(
+    const GraphProcessor& processor, std::string_view name) {
+    const std::span<const OptionDescription> options = processor.type->options;
+    for (std::size_t option_index = 0; option_index < options.size(); ++option_index) {
+        if (name == options[option_index].name && option_index < processor.option_values.size()) {
+            return processor.option_values[option_index];
+        }
+    }
+    for (const OptionConstant& constant : processor.type->constants) {
+        if (name == constant.name) {
+            return constant.value;
+        }
+    }
+    return std::nullopt;
+}
+
+// The stream a processor starts: every channel from its option first_channel to its option
+// last_channel, at its option sampling_rate (see ProcessorDescription::starts_stream). None for a
+// processor that starts no stream, and while those values aren't numbers that make a stream.
+[[nodiscard]] inline std::optional<GraphStream> stream_started_by(const GraphProcessor& processor) {
+    if (!processor.type->starts_stream) {
+        return std::nullopt;
+    }
+    const std::optional<std::string_view> first_text =
+        option_or_constant_text(processor, "first_channel");
+    const std::optional<std::string_view> last_text =
+        option_or_constant_text(processor, "last_channel");
+    const std::optional<std::string_view> rate_text =
+        option_or_constant_text(processor, "sampling_rate");
+    if (!first_text.has_value() || !last_text.has_value() || !rate_text.has_value()) {
+        return std::nullopt;
+    }
+    const std::optional<int> first_channel = number_written_as<int>(*first_text);
+    const std::optional<int> last_channel = number_written_as<int>(*last_text);
+    const std::optional<double> rate = number_written_as<double>(*rate_text);
+    if (!first_channel.has_value() || !last_channel.has_value() || !rate.has_value() ||
+        *first_channel < 0 || *last_channel < *first_channel || !std::isfinite(*rate) ||
+        *rate <= 0) {
+        return std::nullopt;
+    }
+    return GraphStream{.channel_count = *last_channel - *first_channel + 1, .rate = *rate};
+}
 
 // An output or an input of a processor in the graph, named as in its Connections. They are two
 // types so that the two ends of a connection can't be given the wrong way round.
@@ -140,7 +202,6 @@ public:
             .name = unused_name(type),
             .core_number = place.core_number,
             .option_values = {},
-            .stream = type.starts_stream ? std::optional<GraphStream>(GraphStream{}) : std::nullopt,
         };
         for (const OptionDescription& option : type.options) {
             processor.option_values.emplace_back(option.default_value);
@@ -273,7 +334,7 @@ public:
                 return std::nullopt;
             }
             if (port->stream == PortStream::Output) {
-                return processor->stream;
+                return stream_started_by(*processor);
             }
             const GraphConnection* feeding = samples_connection_into(output.processor);
             if (port->stream != PortStream::Input || feeding == nullptr) {

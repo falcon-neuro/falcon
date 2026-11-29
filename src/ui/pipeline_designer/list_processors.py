@@ -226,6 +226,9 @@ def choices_of(clang, clang_flags, path, written_type, cache):
 # The names by which a samples connection says which stream it carries (see stream_of_port).
 INPUT_STREAM = "InputStreamInfo"
 OUTPUT_STREAM = "OutputStreamInfo"
+# What a processor that starts a stream must have among its options or their constants: the
+# stream's channels are every one from the first to the last, at this rate.
+STREAM_OPTION_NAMES = ("first_channel", "last_channel", "sampling_rate")
 
 
 def stream_of_port(name, direction, port_kind, inner_type, where, problems):
@@ -323,6 +326,10 @@ def read_file(clang, clang_flags, source_root, path):
                              if parameter.get("kind") == "NonTypeTemplateParmDecl" and parameter.get("name") == "options"), None)
         if options_name not in records:
             options_name = name + "Options"
+        # Values the options fix rather than let the user set, e.g. a rate that a device fixes.
+        constants = [{"name": child["name"], "value": initializer_text(source, child)}
+                     for child in children(records.get(options_name, {}))
+                     if child.get("kind") == "VarDecl" and child.get("storageClass") == "static"]
         options = []
         for field in fields_of(records.get(options_name, {})):
             option_description = doc_comment(field)
@@ -347,13 +354,22 @@ def read_file(clang, clang_flags, source_root, path):
             if port is not None and port["stream"] == "Output" and OUTPUT_STREAM not in parameter_names:
                 problems.append("%s: the connection `%s` carries %s, which isn't a template parameter of `%s`" % (
                     where, port["name"], OUTPUT_STREAM, name))
+        starts_stream = OUTPUT_STREAM in parameter_names
+        if starts_stream:
+            given_names = {option["name"] for option in options} | {constant["name"] for constant in constants}
+            missing_names = [needed for needed in STREAM_OPTION_NAMES if needed not in given_names]
+            if missing_names:
+                problems.append("%s: the processor `%s` starts a stream, so its options need %s, each an option or a "
+                                "static constexpr constant: the UI works the stream out from them" % (
+                                    where, name, ", ".join("`%s`" % missing for missing in missing_names)))
         processors.append({"name": name, "file": shown_path, "path": path, "description": description,
                            "qualified_name": qualified_name_of(clang, clang_flags, path, name, where, problems),
                            "parameters": [parameter_text(source, parameter) for parameter in parameters],
                            "constraints": {parameter.get("name"): constraint_of(parameter_text(source, parameter))
                                            for parameter in parameters if parameter.get("kind") == "TemplateTypeParmDecl"},
-                           "options": options, "ports": [port for port in ports if port is not None],
-                           "starts_stream": OUTPUT_STREAM in parameter_names})
+                           "options": options, "constants": constants,
+                           "ports": [port for port in ports if port is not None],
+                           "starts_stream": starts_stream})
     return path, processors, events, problems
 
 
@@ -501,6 +517,10 @@ def write_output(output, processors, events):
             lines.append("                      .choices = %s}," % (
                 "%s_%s_choices" % (name, option["name"]) if option["choices"] else "{}"))
         lines.append("}};")
+        lines.append("inline constexpr std::array<OptionConstant, %d> %s_constants{{" % (len(processor["constants"]), name))
+        lines += ["    OptionConstant{.name = %s, .value = %s}," % (literal(constant["name"]), literal(constant["value"]))
+                  for constant in processor["constants"]]
+        lines.append("}};")
         for port in processor["ports"]:
             if port["takes_event_kinds"]:
                 lines.append("inline constexpr std::array<const char*, %d> %s_%s_takes_event_kinds{{" % (
@@ -532,6 +552,7 @@ def write_output(output, processors, events):
         lines.append("                         .description = %s," % literal(processor["description"]))
         lines.append("                         .template_parameters = all_processors_detail::%s_template_parameters," % name)
         lines.append("                         .options = all_processors_detail::%s_options," % name)
+        lines.append("                         .constants = all_processors_detail::%s_constants," % name)
         lines.append("                         .ports = all_processors_detail::%s_ports," % name)
         lines.append("                         .starts_stream = %s}," % ("true" if processor["starts_stream"] else "false"))
     lines += ["}};", ""]

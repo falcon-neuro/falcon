@@ -112,7 +112,7 @@ struct DesignerStateBesidesGraph {
     return std::format(R"({{"name":{},"type":{},"core":{},"options":{},"stream":{},)"
                        R"("takes_stream":{},"output_names":{}}})",
                        json_text(processor.name), json_text(processor.type->name),
-                       processor.core_number, options, stream_as_json(processor.stream),
+                       processor.core_number, options, stream_as_json(stream_started_by(processor)),
                        stream_as_json(graph.stream_taken_by(processor.id)), output_names);
 }
 

@@ -17,7 +17,9 @@ SampleRing<TemplateStream, 1024> signal_generator_output_ring_to_core5{
 
 void core4() {
     // Processors
-    SignalGenerator<TemplateStream, {.waveform = Waveform::Sine, .frequency = 3, .amplitude = 50}>
+    SignalGenerator<
+        TemplateStream,
+        {.last_channel = 3, .waveform = Waveform::Sine, .frequency = 3, .amplitude = 50}>
         signal_generator{"signal_generator"};
 
     while (next_pass()) {

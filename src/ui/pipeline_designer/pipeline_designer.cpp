@@ -1595,7 +1595,7 @@ private:
         const float line_height = ImGui::GetTextLineHeight();
         const float spacing = ImGui::GetStyle().ItemSpacing.y;
         float height = (2.0f * block_padding.y) + (2.0f * line_height) + spacing;
-        if (processor.stream.has_value()) {
+        if (processor.type->starts_stream) {
             height += spacing + line_height;
         }
         if (!has_rows) {
@@ -1680,11 +1680,12 @@ private:
     }
 
     // The stream a processor starts, in short, as a line under the block's name. A click on it
-    // opens the panel that edits it.
+    // opens the panel of the options it follows from.
     void render_block_stream(const GraphProcessor& processor) {
-        if (!processor.stream.has_value()) {
+        if (!processor.type->starts_stream) {
             return;
         }
+        const std::optional<GraphStream> stream = stream_started_by(processor);
         // Under the type and the name, right of the icon's room.
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room_of_block_icon);
         ImGui::BeginGroup();
@@ -1693,7 +1694,8 @@ private:
         ImGui::PopStyleColor();
         ImGui::SameLine(0.0f, 0.0f);
         const std::string stream_shown = text_cut_to_width(
-            std::format("{} ch, {} Hz", processor.stream->channel_count, processor.stream->rate),
+            stream.has_value() ? std::format("{} ch, {} Hz", stream->channel_count, stream->rate)
+                               : std::string("unknown"),
             ImGui::GetContentRegionAvail().x);
         ImGui::TextUnformatted(stream_shown.c_str());
         ImGui::EndGroup();
@@ -1807,10 +1809,7 @@ private:
         ImGui::PopStyleColor();
         render_panel_divider();
 
-        if (processor->stream.has_value()) {
-            render_stream_inputs(*processor->stream);
-        }
-        if (processor->type->options.empty() && !processor->stream.has_value()) {
+        if (processor->type->options.empty()) {
             ImGui::PushStyleColor(ImGuiCol_Text, faint_colour);
             ImGui::TextUnformatted("This processor has no options.");
             ImGui::PopStyleColor();
@@ -1947,19 +1946,6 @@ private:
         draw_last_item_as_sunken();
     }
 
-    // The number that a text is, or none when the text is anything but one plain number.
-    template <typename Number>
-    [[nodiscard]] static std::optional<Number> number_written_as(std::string_view text) {
-        Number number{};
-        const char* const text_begin = std::to_address(text.begin());
-        const char* const text_end = std::to_address(text.end());
-        const std::from_chars_result result = std::from_chars(text_begin, text_end, number);
-        if (result.ec != std::errc{} || result.ptr != text_end) {
-            return std::nullopt;
-        }
-        return number;
-    }
-
     [[nodiscard]] static bool is_decimal_option(const OptionDescription& option) {
         const std::string_view type = option.type;
         return type == "double" || type == "float";
@@ -2021,8 +2007,8 @@ private:
         ImGui::PopStyleColor(7);
     }
 
-    // What a number box is called to the UI's driver, e.g. "options_panel/stream" and
-    // "channel_count": its two step buttons are named after it.
+    // What a number box is called to the UI's driver, e.g. "options_panel/input" and
+    // "threshold": its two step buttons are named after it.
     struct NumberBoxName {
         std::string_view panel_part;
         std::string_view box;
@@ -2142,51 +2128,6 @@ private:
             }
         }
         return value == option.default_value;
-    }
-
-    // In the options panel, the two values of the stream a processor starts, each in a box that
-    // takes a number: a channel count of 1 at least, and a rate above 0.
-    static void render_stream_inputs(GraphStream& stream) {
-        render_panel_section_title("Stream");
-        render_panel_note(
-            "What this processor gives. Every processor that takes its samples, directly or "
-            "through others, works with the same channel count and rate.");
-        ImGui::Dummy(ImVec2(0.0f, gap_between_options));
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, input_colour);
-        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, input_hovered_colour);
-        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, input_active_colour);
-
-        ImGui::PushID("channel_count");
-        ImGui::TextUnformatted("channel count");
-        std::string channel_count_text = std::format("{}", stream.channel_count);
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        render_number_box(channel_count_text, stream.channel_count,
-                          {.panel_part = "options_panel/stream", .box = "channel_count"});
-        name_last_item_for_ui_driver({"options_panel", "stream", "channel_count"});
-        if (const std::optional<int> channel_count = number_written_as<int>(channel_count_text);
-            channel_count.has_value() && *channel_count >= 1) {
-            stream.channel_count = *channel_count;
-        }
-        render_panel_note("How many channels each sample holds. 1 at least.");
-        ImGui::PopID();
-        ImGui::Dummy(ImVec2(0.0f, gap_between_options));
-
-        ImGui::PushID("rate");
-        ImGui::TextUnformatted("rate");
-        std::string rate_text = std::format("{}", stream.rate);
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        render_number_box(rate_text, stream.rate,
-                          {.panel_part = "options_panel/stream", .box = "rate"});
-        name_last_item_for_ui_driver({"options_panel", "stream", "rate"});
-        if (const std::optional<double> rate = number_written_as<double>(rate_text);
-            rate.has_value() && *rate > 0.0) {
-            stream.rate = *rate;
-        }
-        render_panel_note("How many samples of each channel a second, in Hz. Above 0.");
-        ImGui::PopID();
-
-        ImGui::PopStyleColor(3);
-        render_panel_divider();
     }
 
     static void render_faint_wrapped(const char* text) {

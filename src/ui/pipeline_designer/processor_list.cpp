@@ -20,6 +20,13 @@ struct OptionDescription {
     std::span<const char* const> choices;
 };
 
+// A value that a processor's options fix rather than let the user set: a static constexpr member
+// of its options, e.g. the rate of a device that always runs at one rate.
+struct OptionConstant {
+    const char* name = "";
+    const char* value = "";  // its initializer, as written
+};
+
 // A kind of event: a struct derived from Event in a processor's source.
 struct EventKindDescription {
     const char* name = "";  // its type's name, without the stream of a kind that belongs to one
@@ -58,8 +65,10 @@ struct ProcessorDescription {
     const char* description = "";
     std::span<const char* const> template_parameters;  // each as written
     std::span<const OptionDescription> options;
+    std::span<const OptionConstant> constants;
     std::span<const PortDescription> ports;
-    // It starts a stream of its own, whose channel count and rate the user sets: it has a
-    // template parameter OutputStreamInfo.
+    // It starts a stream of its own: it has a template parameter OutputStreamInfo. The stream has
+    // every channel from first_channel to last_channel at sampling_rate, each of them an option or
+    // a constant (see stream_started_by).
     bool starts_stream = false;
 };

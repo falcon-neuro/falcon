@@ -14,8 +14,9 @@ SampleRing<RippleTestStream, 16384> ripple_bursts_ring_to_core8{"ripple_bursts_r
 
 void core4() {
     // Processors
-    SignalGenerator<RippleTestStream,
-                    {.waveform = Waveform::RippleBursts, .frequency = 2, .amplitude = 100}>
+    SignalGenerator<
+        RippleTestStream,
+        {.last_channel = 3, .waveform = Waveform::RippleBursts, .frequency = 2, .amplitude = 100}>
         signal_generator{"signal_generator"};
 
     while (next_pass()) {

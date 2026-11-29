@@ -25,6 +25,7 @@ void core4() {
     // Processors
     SignalGenerator<ComparisonTestStream,
                     {
+                        .last_channel = 1,
                         .waveform = Waveform::SpikeTrain,
                         .frequency = 3,
                         .amplitude = 200,
