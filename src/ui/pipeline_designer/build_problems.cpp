@@ -34,6 +34,8 @@ struct BuildProblem {
     // The processor it is about, by its name, which the designer then marks; empty where none is
     // known, as for all that a compiler says.
     std::string processor_name;
+    // The core it is about, for a problem of a whole core, which the designer then marks.
+    std::optional<int> core_number;
 
     [[nodiscard]] bool operator==(const BuildProblem&) const = default;
 };
@@ -97,6 +99,7 @@ struct BuildProblem {
         .found_at = std::move(found_at),
         .required_from = {},
         .processor_name = {},
+        .core_number = std::nullopt,
     };
 }
 
@@ -151,6 +154,7 @@ struct BuildProblem {
             .found_at = {},
             .required_from = {},
             .processor_name = {},
+            .core_number = std::nullopt,
         });
     }
     return problems;

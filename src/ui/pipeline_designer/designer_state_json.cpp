@@ -182,8 +182,10 @@ struct DesignerStateBesidesGraph {
     problems.reserve(state.problems.size());
     for (const BuildProblem& problem : state.problems) {
         problems.push_back(std::format(
-            R"({{"title":{},"body":{},"place":{},"processor":{}}})", json_text(problem.title),
-            json_text(problem.body), json_text(problem.place), json_text(problem.processor_name)));
+            R"({{"title":{},"body":{},"place":{},"processor":{},"core":{}}})",
+            json_text(problem.title), json_text(problem.body), json_text(problem.place),
+            json_text(problem.processor_name),
+            problem.core_number.has_value() ? std::to_string(*problem.core_number) : "null"));
     }
     // The latest lines only: a test reads this text in every frame.
     constexpr std::size_t most_lines_told = 200;

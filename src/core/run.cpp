@@ -1,8 +1,10 @@
 #pragma once
 #include <cxxabi.h>
+#include <grp.h>
 #include <pmmintrin.h>
 #include <pthread.h>
 #include <pwd.h>
+#include <sys/fsuid.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <xmmintrin.h>
@@ -29,6 +31,7 @@
 #include <system_error>
 #include <thread>
 #include <typeinfo>
+#include <utility>
 #include <vector>
 #include "rings.cpp"
 #include "run_log_lines.cpp"
@@ -138,6 +141,7 @@ inline constexpr std::string_view RUN_NAME_ARGUMENT = "--run-name";
 // Who a run's directory and files belong to. Under sudo, the engine runs as root, but they go to
 // the user who ran sudo.
 struct RunOwner {
+    std::string user_name;
     uid_t user_id = 0;
     gid_t group_id = 0;
     bool is_sudo = false;
@@ -159,22 +163,48 @@ struct RunOwner {
                     : std::string("can't find the current user"));
     }
     return {
+        .user_name = entry.pw_name,
         .user_id = entry.pw_uid,
         .group_id = entry.pw_gid,
         .is_sudo = is_sudo,
     };
 }
 
-void give_to_owner(const std::filesystem::path& path, const RunOwner& owner) {
-    if (owner.is_sudo && chown(path.c_str(), owner.user_id, owner.group_id) != 0) {
-        throw std::runtime_error(
-            std::format("can't give {} to the user who ran sudo", path.string()));
+[[nodiscard]] std::size_t count_threads_of_this_process() {
+    std::size_t thread_count = 0;
+    for ([[maybe_unused]] const std::filesystem::directory_entry& thread_entry :
+         std::filesystem::directory_iterator("/proc/self/task")) {
+        ++thread_count;
     }
+    return thread_count;
 }
 
-void make_missing_directory(const std::filesystem::path& path, const RunOwner& owner) {
-    if (std::filesystem::create_directory(path)) {
-        give_to_owner(path, owner);
+// Under sudo, the engine keeps root for everything but files, where it acts as the user who ran
+// sudo: every file and directory the run creates is theirs from its creation, so a run killed
+// before its end leaves nothing of root's. Linux keeps this identity per thread, and a new thread
+// copies its creator's, so it must be taken while the main thread is the only one.
+void take_owner_as_file_identity(const RunOwner& owner) {
+    if (!owner.is_sudo) {
+        return;
+    }
+    if (count_threads_of_this_process() != 1) {
+        throw std::logic_error(
+            "the engine must act as the user who ran sudo before its first thread starts");
+    }
+    if (initgroups(owner.user_name.c_str(), owner.group_id) != 0) {
+        throw std::runtime_error(
+            std::format("can't take the groups of {}, who ran sudo", owner.user_name));
+    }
+    // Neither call reports an error; asked for an ID that can't be taken, each returns the
+    // current one, which is how the result is checked.
+    constexpr auto unchanged_group_id = static_cast<gid_t>(-1);
+    constexpr auto unchanged_user_id = static_cast<uid_t>(-1);
+    setfsgid(owner.group_id);
+    setfsuid(owner.user_id);
+    if (std::cmp_not_equal(setfsgid(unchanged_group_id), owner.group_id) ||
+        std::cmp_not_equal(setfsuid(unchanged_user_id), owner.user_id)) {
+        throw std::runtime_error(
+            std::format("can't act as {}, who ran sudo, for the run's files", owner.user_name));
     }
 }
 
@@ -186,10 +216,9 @@ void make_missing_directory(const std::filesystem::path& path, const RunOwner& o
 // <the program's folder>/runs/<run name>_<date>_<time>/, or <date>_<time>/ for a run without a
 // name; new for every run. Beside the program, so that a pipeline's runs lie in its directory
 // wherever that directory is.
-[[nodiscard]] std::filesystem::path make_run_directory(const RunArguments& run_arguments,
-                                                       const RunOwner& owner) {
+[[nodiscard]] std::filesystem::path make_run_directory(const RunArguments& run_arguments) {
     const std::filesystem::path runs_directory = program_directory() / "runs";
-    make_missing_directory(runs_directory, owner);
+    std::filesystem::create_directory(runs_directory);
 
     const std::time_t now = std::time(nullptr);
     std::tm local_time{};
@@ -208,7 +237,6 @@ void make_missing_directory(const std::filesystem::path& path, const RunOwner& o
         throw std::runtime_error(
             std::format("the run's directory {} exists already", run_directory_path.string()));
     }
-    give_to_owner(run_directory_path, owner);
     return run_directory_path;
 }
 
@@ -228,31 +256,6 @@ std::filesystem::path run_directory_path;
         throw std::logic_error("run_directory() is valid only once run_on_cores() has made it");
     }
     return run_directory_path;
-}
-
-// Under sudo, processors make their files as root, so these go to the owner once the run ends.
-void give_run_files_to_owner(const std::filesystem::path& directory,
-                             const RunOwner& owner) noexcept {
-    if (!owner.is_sudo) {
-        return;
-    }
-    bool has_failed = false;
-    try {
-        std::error_code listing_error;
-        for (std::filesystem::recursive_directory_iterator entry(directory, listing_error);
-             !listing_error && entry != std::filesystem::recursive_directory_iterator();
-             entry.increment(listing_error)) {
-            if (chown(entry->path().c_str(), owner.user_id, owner.group_id) != 0) {
-                has_failed = true;
-            }
-        }
-        has_failed = has_failed || static_cast<bool>(listing_error);
-    } catch (...) {
-        has_failed = true;
-    }
-    if (has_failed) {
-        std::fputs("falcon: can't give every file of the run to the user who ran sudo\n", stderr);
-    }
 }
 
 // --- Reporting ---
@@ -345,16 +348,13 @@ void wait_for_stop_signal(const sigset_t& signals, std::span<MessageChannelReade
 // Reads the command line, makes the run's directory, opens its log file, and makes one message
 // channel per core. Returns false if the run can't start.
 [[nodiscard]] bool start_run(const CommandLine& command_line, std::size_t core_count,
-                             RunOwner& owner,
                              std::vector<std::unique_ptr<MessageChannel>>& channels) noexcept {
     try {
         start_run_clock();
         const RunArguments run_arguments = read_run_arguments(command_line);
-        owner = find_run_owner();
-        run_directory_path = make_run_directory(run_arguments, owner);
-        const std::filesystem::path log_path = run_directory_path / "falcon.log";
-        logger.open(log_path);
-        give_to_owner(log_path, owner);
+        take_owner_as_file_identity(find_run_owner());
+        run_directory_path = make_run_directory(run_arguments);
+        logger.open(run_directory_path / "falcon.log");
         for (std::size_t core_index = 0; core_index < core_count; ++core_index) {
             channels.push_back(std::make_unique<MessageChannel>());
         }
@@ -415,10 +415,9 @@ int run_on_cores(int argument_count, char** arguments,
         return 1;
     }
 
-    RunOwner owner;
     std::vector<std::unique_ptr<MessageChannel>> channels;
     if (!start_run({.argument_count = argument_count, .arguments = arguments}, core_threads.size(),
-                   owner, channels)) {
+                   channels)) {
         return 1;
     }
     log_engine(MessageType::Log, "the run starts, writing into {}", run_directory_path.c_str());
@@ -486,6 +485,5 @@ int run_on_cores(int argument_count, char** arguments,
         log_engine(MessageType::Log, "the run ended");
     }
     logger.close();
-    give_run_files_to_owner(run_directory_path, owner);
     return (has_startup_failed || has_run_failed) ? 1 : 0;
 }

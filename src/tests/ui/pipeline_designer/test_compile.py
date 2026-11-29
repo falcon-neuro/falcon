@@ -110,6 +110,87 @@ def test_graph_that_cannot_be_written_fails_and_its_problem_comes_up_by_itself()
         assert build_state(designer)["is_panel_open"]
 
 
+def inputs_on_core_0_into_a_recorder(designer, input_types):
+    """Inputs on core 0, each connected to one recorder on core 1, so that nothing but their
+    sharing a core keeps the graph from compiling. Returns the inputs' names."""
+    recorder = designer.add_processor("Recorder", core=1)
+    inputs = []
+    for input_type in input_types:
+        added_input = designer.add_processor(input_type, core=0)
+        designer.connect((added_input, "output"), (recorder, "inputs"))
+        inputs.append(added_input)
+    return inputs
+
+
+def test_two_inputs_on_one_core_keep_the_pipeline_from_compiling():
+    with Designer() as designer:
+        inputs_on_core_0_into_a_recorder(designer, ["EventGenerator", "SignalGenerator"])
+        designer.click("top_bar/compile")
+        state = build_state(designer)
+        assert state["state"] == "failed"
+        assert state["problems"] == [{
+            "title": "Two inputs on core 0",
+            "body": "An input sets the rate of its core. With two on one core, the slower input "
+                    "sets it for both, and the faster one loses data. Move EventGenerator or "
+                    "SignalGenerator to another core.",
+            "place": "",
+            "processor": "",
+            "core": 0,
+        }]
+        assert state["is_panel_open"]
+
+
+def test_two_inputs_compile_once_one_is_moved_to_another_core():
+    with Designer() as designer:
+        _, signal_generator = inputs_on_core_0_into_a_recorder(
+            designer, ["EventGenerator", "SignalGenerator"])
+        designer.drag_to_drop_place(f"block/{signal_generator}/handle", core=2)
+        designer.drop()
+        designer.click("top_bar/compile")
+        assert wait_for_the_build(designer)["state"] == "succeeded"
+
+
+def test_inputs_of_one_type_on_one_core_are_named_by_their_own_names():
+    with Designer() as designer:
+        first, second, third = inputs_on_core_0_into_a_recorder(
+            designer, ["SignalGenerator", "SignalGenerator", "EventGenerator"])
+        designer.click("top_bar/compile")
+        state = build_state(designer)
+        assert state["state"] == "failed"
+        assert state["problems"] == [{
+            "title": "3 inputs on core 0",
+            "body": "An input sets the rate of its core. With several on one core, the slowest "
+                    "input sets it for all, and the faster ones lose data. Keep one of "
+                    f"{first}, {second} or {third} on core 0 and move the others to other cores.",
+            "place": "",
+            "processor": "",
+            "core": 0,
+        }]
+
+
+def test_core_with_one_input_says_whose_rate_it_runs_at():
+    with Designer() as designer:
+        generator_into_logger(designer)
+        assert designer.has_target("core/0/rate")
+        designer.add_processor("Recorder", core=1)
+        assert not designer.has_target("core/1/rate")
+
+
+def test_core_with_two_inputs_says_no_rate():
+    with Designer() as designer:
+        inputs_on_core_0_into_a_recorder(designer, ["EventGenerator", "SignalGenerator"])
+        assert not designer.has_target("core/0/rate")
+
+
+def test_two_inputs_on_one_core_are_still_kept():
+    with Designer() as designer:
+        inputs_on_core_0_into_a_recorder(designer, ["EventGenerator", "SignalGenerator"])
+        designer.frames(3)
+        time.sleep(0.2)
+        kept = (prototype_folder(designer) / "pipeline.cpp").read_text()
+        assert "EventGenerator<" in kept and "SignalGenerator<" in kept
+
+
 def test_problem_of_the_designer_has_a_title_a_body_and_its_processor():
     with Designer() as designer:
         generator = designer.add_processor("SignalGenerator", core=0)
@@ -120,6 +201,7 @@ def test_problem_of_the_designer_has_a_title_a_body_and_its_processor():
                     "it connected",
             "place": "",
             "processor": generator,
+            "core": None,
         }]
 
 

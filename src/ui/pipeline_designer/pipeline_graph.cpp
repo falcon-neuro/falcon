@@ -472,3 +472,17 @@ private:
         return candidate;
     }
 };
+
+// The input processors of a core, in the core's order. An input sets the rate of its core's loop,
+// so a core runs well with one at most.
+[[nodiscard]] inline std::vector<const GraphProcessor*> inputs_of_core(const PipelineGraph& graph,
+                                                                       const GraphCore& core) {
+    std::vector<const GraphProcessor*> inputs;
+    for (const ProcessorId processor_id : core.processors) {
+        const GraphProcessor* const processor = graph.find_processor(processor_id);
+        if (processor != nullptr && processor_kind(*processor->type) == ProcessorKind::Input) {
+            inputs.push_back(processor);
+        }
+    }
+    return inputs;
+}

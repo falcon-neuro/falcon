@@ -601,6 +601,7 @@ private:
                 .found_at = {},
                 .required_from = {},
                 .processor_name = {},
+                .core_number = std::nullopt,
             });
             return;
         }
@@ -614,6 +615,7 @@ private:
                 .found_at = {},
                 .required_from = {},
                 .processor_name = std::move(problem.processor_name),
+                .core_number = problem.core_number,
             });
             return;
         }
@@ -819,6 +821,12 @@ private:
     // Whether a problem of the list is about this processor, which then shows it on its block.
     [[nodiscard]] bool has_problem(const GraphProcessor& processor) const {
         return std::ranges::contains(problems_, processor.name, &BuildProblem::processor_name);
+    }
+
+    // Whether a problem of the list is about this core, which then shows it on its box.
+    [[nodiscard]] bool has_problem(int core_number) const {
+        return std::ranges::contains(problems_, std::optional<int>(core_number),
+                                     &BuildProblem::core_number);
     }
 
     // The border of a block whose processor has a problem: it goes from the border's own colour
@@ -1215,19 +1223,28 @@ private:
     }
 
     // A core's box is as wide as its rows of processors and the lanes of its hops need, at least
-    // one block wide, and as tall as what it holds.
+    // one block wide and as wide as its title line, and as tall as what it holds.
     void render_core(int core_number) {
         const bool is_isolated = cpu_cores_.is_isolated(core_number);
         const CoreLayout layout = layout_of_core(graph_, core_number);
         const float arriving_lanes_width = width_of_hop_lanes(room_of_arriving_lanes(core_number));
-        const float box_width = (std::max(1.0f, layout.width_in_blocks) * (block_width + padding)) +
-                                padding + arriving_lanes_width +
-                                width_of_hop_lanes(room_of_leaving_lanes(core_number));
+        const float leaving_lanes_width = width_of_hop_lanes(room_of_leaving_lanes(core_number));
+        const float box_width =
+            std::max((std::max(1.0f, layout.width_in_blocks) * (block_width + padding)) + padding +
+                         arriving_lanes_width + leaving_lanes_width,
+                     arriving_lanes_width + width_of_core_title_line(core_number, is_isolated) +
+                         (2.0f * ImGui::GetStyle().WindowPadding.x) + leaving_lanes_width);
 
         ImGui::PushID(core_number);
         ImGui::PushStyleColor(ImGuiCol_ChildBg,
                               is_isolated ? core_colour : not_isolated_core_colour);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, core_rounding);
+        const bool has_core_problem = has_problem(core_number);
+        if (has_core_problem) {
+            constexpr float marked_border_thickness = 2.0f;
+            ImGui::PushStyleColor(ImGuiCol_Border, problem_border_colour());
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, marked_border_thickness);
+        }
         // A box whose height isn't reckoned sizes itself, by what it held a frame before.
         const std::optional<float> box_height = height_of_core_box(layout);
         // ImGui's flags are signed ints by its API
@@ -1253,7 +1270,7 @@ private:
         if (!is_isolated) {
             ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Text, warning_colour);
-            ImGui::TextUnformatted("not isolated");
+            ImGui::TextUnformatted(not_isolated_line);
             ImGui::PopStyleColor();
             render_info_icon(
                 "The operating system also runs on this core. It can pause a processor here at "
@@ -1261,11 +1278,16 @@ private:
                 "Everything that must be fast belongs on an isolated core. Slow work, like a "
                 "recorder, is fine here.");
         }
+        render_rate_of_core(core_number);
         ImGui::Spacing();
         ImGui::Spacing();
         const std::optional<ProcessorId> next_processor_at_drop =
             render_rows(layout, core_under_drag_ == core_number);
         ImGui::EndChild();
+        if (has_core_problem) {
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor();
+        }
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
         core_rectangles_.push_back({
@@ -1277,6 +1299,67 @@ private:
         accept_dropped_processor(
             {.core_number = core_number, .next_processor = next_processor_at_drop});
         ImGui::PopID();
+    }
+
+    // The input that sets a core's rate, when the core holds one: the line beside the core's title
+    // and its explanation. A core that holds several gets none: which one sets the rate is the
+    // problem Compile then reports.
+    struct RateOfCore {
+        std::string line;
+        std::string explanation;
+    };
+
+    [[nodiscard]] std::optional<RateOfCore> rate_of_core(int core_number) const {
+        const auto core = std::ranges::find(graph_.cores, core_number, &GraphCore::number);
+        if (core == graph_.cores.end()) {
+            return std::nullopt;
+        }
+        const std::vector<const GraphProcessor*> inputs = inputs_of_core(graph_, *core);
+        if (inputs.size() != 1) {
+            return std::nullopt;
+        }
+        const char* const input_type_name = inputs.front()->type->name;
+        return RateOfCore{
+            .line = std::format("runs at {}'s rate", input_type_name),
+            .explanation = std::format(
+                "{} sets the rate of this core. Each time it gives new data, every other "
+                "processor on this core runs once. In between, nothing on this core runs, so data "
+                "from other cores has to wait.",
+                input_type_name),
+        };
+    }
+
+    static constexpr const char* not_isolated_line = "not isolated";
+
+    // How wide a core's title line is, with what follows the title on it, so that its box is
+    // never narrower and cuts none of it off.
+    [[nodiscard]] float width_of_core_title_line(int core_number, bool is_isolated) const {
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float info_icon_width = gap + ImGui::CalcTextSize(icon("information-line")).x;
+        push_bold_font();
+        float width = ImGui::CalcTextSize(std::format("Core {}", core_number).c_str()).x;
+        ImGui::PopFont();
+        if (!is_isolated) {
+            width += gap + ImGui::CalcTextSize(not_isolated_line).x + info_icon_width;
+        }
+        if (const std::optional<RateOfCore> rate = rate_of_core(core_number)) {
+            width += gap + ImGui::CalcTextSize(rate->line.c_str()).x + info_icon_width;
+        }
+        return width;
+    }
+
+    // Beside a core's title, the input that sets the core's rate, when the core holds one.
+    void render_rate_of_core(int core_number) {
+        const std::optional<RateOfCore> rate = rate_of_core(core_number);
+        if (!rate.has_value()) {
+            return;
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, faint_colour);
+        ImGui::TextUnformatted(rate->line.c_str());
+        ImGui::PopStyleColor();
+        name_last_item_for_ui_driver({"core", std::to_string(core_number), "rate"});
+        render_info_icon(rate->explanation.c_str());
     }
 
     // The height of a core's box that holds processors, reckoned for the reason given at
