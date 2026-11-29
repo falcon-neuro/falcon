@@ -678,8 +678,9 @@ private:
         render_state_lamp(bar_state);
         name_last_item_for_ui_driver({"top_bar", "state_lamp"});
         ImGui::SameLine();
-        // A compilation would replace the executable under the run that uses it.
-        ImGui::BeginDisabled(is_compiling || is_running);
+        // A compilation would replace the executable under the run that uses it, and one of the
+        // graph the executable was built from would build it again for nothing.
+        ImGui::BeginDisabled(is_compiling || is_running || state.is_compiled_current);
         const bool is_compile_asked_for = instrument_key(compile_label.c_str());
         ImGui::EndDisabled();
         name_last_item_for_ui_driver({"top_bar", "compile"});
@@ -1239,7 +1240,7 @@ private:
         ImGui::PushStyleColor(ImGuiCol_ChildBg,
                               is_isolated ? core_colour : not_isolated_core_colour);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, core_rounding);
-        const bool has_core_problem = has_problem(core_number);
+        const bool has_core_problem = has_problem(core_number) || has_too_many_inputs(core_number);
         if (has_core_problem) {
             constexpr float marked_border_thickness = 2.0f;
             ImGui::PushStyleColor(ImGuiCol_Border, problem_border_colour());
@@ -1278,7 +1279,7 @@ private:
                 "Everything that must be fast belongs on an isolated core. Slow work, like a "
                 "recorder, is fine here.");
         }
-        render_rate_of_core(core_number);
+        render_inputs_line_of_core(core_number);
         ImGui::Spacing();
         ImGui::Spacing();
         const std::optional<ProcessorId> next_processor_at_drop =
@@ -1301,31 +1302,40 @@ private:
         ImGui::PopID();
     }
 
-    // The input that sets a core's rate, when the core holds one: the line beside the core's title
-    // and its explanation. A core that holds several gets none: which one sets the rate is the
-    // problem Compile then reports.
-    struct RateOfCore {
+    // What a core's inputs make of it, beside its title: with one, the input that sets the core's
+    // rate; with several, the warning that they can't share it, at once and not only when
+    // Compile refuses them.
+    struct InputsLineOfCore {
         std::string line;
         std::string explanation;
+        bool is_warning = false;
     };
 
-    [[nodiscard]] std::optional<RateOfCore> rate_of_core(int core_number) const {
+    [[nodiscard]] std::optional<InputsLineOfCore> inputs_line_of_core(int core_number) const {
         const auto core = std::ranges::find(graph_.cores, core_number, &GraphCore::number);
         if (core == graph_.cores.end()) {
             return std::nullopt;
+        }
+        if (std::optional<PipelineProblem> refusal = refusal_of_inputs_of_core(graph_, *core)) {
+            return InputsLineOfCore{
+                .line = "Multiple inputs on the same core",
+                .explanation = std::move(refusal->body),
+                .is_warning = true,
+            };
         }
         const std::vector<const GraphProcessor*> inputs = inputs_of_core(graph_, *core);
         if (inputs.size() != 1) {
             return std::nullopt;
         }
-        const char* const input_type_name = inputs.front()->type->name;
-        return RateOfCore{
-            .line = std::format("runs at {}'s rate", input_type_name),
+        const std::string& input_name = inputs.front()->name;
+        return InputsLineOfCore{
+            .line = std::format("runs at {}'s rate", input_name),
             .explanation = std::format(
                 "{} sets the rate of this core. Each time it gives new data, every other "
                 "processor on this core runs once. In between, nothing on this core runs, so data "
                 "from other cores has to wait.",
-                input_type_name),
+                input_name),
+            .is_warning = false,
         };
     }
 
@@ -1342,24 +1352,34 @@ private:
         if (!is_isolated) {
             width += gap + ImGui::CalcTextSize(not_isolated_line).x + info_icon_width;
         }
-        if (const std::optional<RateOfCore> rate = rate_of_core(core_number)) {
-            width += gap + ImGui::CalcTextSize(rate->line.c_str()).x + info_icon_width;
+        if (const std::optional<InputsLineOfCore> inputs_line = inputs_line_of_core(core_number)) {
+            width += gap + ImGui::CalcTextSize(inputs_line->line.c_str()).x + info_icon_width;
         }
         return width;
     }
 
-    // Beside a core's title, the input that sets the core's rate, when the core holds one.
-    void render_rate_of_core(int core_number) {
-        const std::optional<RateOfCore> rate = rate_of_core(core_number);
-        if (!rate.has_value()) {
+    void render_inputs_line_of_core(int core_number) {
+        const std::optional<InputsLineOfCore> inputs_line = inputs_line_of_core(core_number);
+        if (!inputs_line.has_value()) {
             return;
         }
         ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, faint_colour);
-        ImGui::TextUnformatted(rate->line.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text,
+                              inputs_line->is_warning ? warning_colour : faint_colour);
+        ImGui::TextUnformatted(inputs_line->line.c_str());
         ImGui::PopStyleColor();
-        name_last_item_for_ui_driver({"core", std::to_string(core_number), "rate"});
-        render_info_icon(rate->explanation.c_str());
+        name_last_item_for_ui_driver({
+            "core",
+            std::to_string(core_number),
+            inputs_line->is_warning ? "inputs_warning" : "rate",
+        });
+        render_info_icon(inputs_line->explanation.c_str());
+    }
+
+    // Whether a core holds more inputs than it can run, which marks it before any compilation.
+    [[nodiscard]] bool has_too_many_inputs(int core_number) const {
+        const auto core = std::ranges::find(graph_.cores, core_number, &GraphCore::number);
+        return core != graph_.cores.end() && inputs_of_core(graph_, *core).size() > 1;
     }
 
     // The height of a core's box that holds processors, reckoned for the reason given at

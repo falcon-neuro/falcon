@@ -70,6 +70,22 @@ def test_compile_builds_the_pipeline_into_its_folder_while_the_window_stays_usab
         assert (folder / "pipeline").stat().st_size > 0
 
 
+def test_compile_is_greyed_out_while_the_pipeline_is_compiled_and_unchanged():
+    with Designer() as designer:
+        generator_into_logger(designer)
+        designer.click("top_bar/compile")
+        assert wait_for_the_build(designer)["state"] == "succeeded"
+        designer.click("top_bar/compile")
+        designer.frames(3)
+        assert build_state(designer)["state"] == "succeeded"
+
+        # A change to the graph makes Compile usable again.
+        designer.add_processor("Trigger", core=1)
+        designer.click("top_bar/compile")
+        assert build_state(designer)["state"] != "succeeded"
+        wait_for_the_build(designer)
+
+
 def test_pipeline_is_there_again_at_the_next_start():
     with tempfile.TemporaryDirectory() as home:
         with Designer(home=home) as designer:
@@ -124,15 +140,16 @@ def inputs_on_core_0_into_a_recorder(designer, input_types):
 
 def test_two_inputs_on_one_core_keep_the_pipeline_from_compiling():
     with Designer() as designer:
-        inputs_on_core_0_into_a_recorder(designer, ["EventGenerator", "SignalGenerator"])
+        event_generator, signal_generator = inputs_on_core_0_into_a_recorder(
+            designer, ["EventGenerator", "SignalGenerator"])
         designer.click("top_bar/compile")
         state = build_state(designer)
         assert state["state"] == "failed"
         assert state["problems"] == [{
-            "title": "Two inputs on core 0",
+            "title": "Multiple inputs on core 0",
             "body": "An input sets the rate of its core. With two on one core, the slower input "
-                    "sets it for both, and the faster one loses data. Move EventGenerator or "
-                    "SignalGenerator to another core.",
+                    "sets it for both, and the faster one loses data. Move "
+                    f"{event_generator} or {signal_generator} to another core.",
             "place": "",
             "processor": "",
             "core": 0,
@@ -150,7 +167,7 @@ def test_two_inputs_compile_once_one_is_moved_to_another_core():
         assert wait_for_the_build(designer)["state"] == "succeeded"
 
 
-def test_inputs_of_one_type_on_one_core_are_named_by_their_own_names():
+def test_three_inputs_on_one_core_keep_the_pipeline_from_compiling():
     with Designer() as designer:
         first, second, third = inputs_on_core_0_into_a_recorder(
             designer, ["SignalGenerator", "SignalGenerator", "EventGenerator"])
@@ -158,7 +175,7 @@ def test_inputs_of_one_type_on_one_core_are_named_by_their_own_names():
         state = build_state(designer)
         assert state["state"] == "failed"
         assert state["problems"] == [{
-            "title": "3 inputs on core 0",
+            "title": "Multiple inputs on core 0",
             "body": "An input sets the rate of its core. With several on one core, the slowest "
                     "input sets it for all, and the faster ones lose data. Keep one of "
                     f"{first}, {second} or {third} on core 0 and move the others to other cores.",
@@ -174,6 +191,18 @@ def test_core_with_one_input_says_whose_rate_it_runs_at():
         assert designer.has_target("core/0/rate")
         designer.add_processor("Recorder", core=1)
         assert not designer.has_target("core/1/rate")
+
+
+def test_two_inputs_on_one_core_are_shown_before_any_compilation():
+    with Designer() as designer:
+        _, signal_generator = inputs_on_core_0_into_a_recorder(
+            designer, ["EventGenerator", "SignalGenerator"])
+        assert designer.has_target("core/0/inputs_warning")
+        assert build_state(designer)["state"] == "none"
+        designer.drag_to_drop_place(f"block/{signal_generator}/handle", core=2)
+        designer.drop()
+        assert not designer.has_target("core/0/inputs_warning")
+        assert designer.has_target("core/0/rate") and designer.has_target("core/2/rate")
 
 
 def test_core_with_two_inputs_says_no_rate():

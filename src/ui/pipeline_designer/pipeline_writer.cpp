@@ -1393,32 +1393,21 @@ struct RingPlace {
 
 // Why a core can't run its input processors, or none if it can: each input sets the rate of its
 // core's loop, so with two on a core the slower one sets it for both and the faster one falls
-// behind its data. The inputs are named by their type, which the user picked them by, unless two
-// share one, where only their own names tell them apart.
+// behind its data.
 [[nodiscard]] inline std::optional<PipelineProblem> refusal_of_inputs_of_core(
     const PipelineGraph& graph, const GraphCore& core) {
     const std::vector<const GraphProcessor*> inputs = inputs_of_core(graph, core);
     if (inputs.size() < 2) {
         return std::nullopt;
     }
-    std::vector<std::string> type_names;
-    type_names.reserve(inputs.size());
-    for (const GraphProcessor* const input : inputs) {
-        type_names.emplace_back(input->type->name);
-    }
-    std::vector<std::string> unique_type_names = type_names;
-    std::ranges::sort(unique_type_names);
-    const bool has_shared_type =
-        std::ranges::adjacent_find(unique_type_names) != unique_type_names.end();
     std::vector<std::string> names;
     names.reserve(inputs.size());
     for (const GraphProcessor* const input : inputs) {
-        names.push_back(has_shared_type ? input->name : std::string(input->type->name));
+        names.push_back(input->name);
     }
     const bool is_pair = inputs.size() == 2;
     return PipelineProblem{
-        .title = is_pair ? std::format("Two inputs on core {}", core.number)
-                         : std::format("{} inputs on core {}", inputs.size(), core.number),
+        .title = std::format("Multiple inputs on core {}", core.number),
         .body = is_pair ? std::format("An input sets the rate of its core. With two on one core, "
                                       "the slower input sets it for both, and the faster one loses "
                                       "data. Move {} to another core.",
