@@ -26,11 +26,14 @@ SampleRing<InputStream, 16384> neuralynx_input_output_ring_to_core8{
 
 void core4() {
     // Processors
-    SignalGenerator<DeviceStream, {.last_channel = 63,
-                                   .sampling_rate = 32768,
-                                   .waveform = Waveform::Sine,
-                                   .frequency = 10,
-                                   .amplitude = 100}>
+    SignalGenerator<DeviceStream,
+                    {
+                        .last_channel = 63,
+                        .sampling_rate = 32768,
+                        .waveform = Waveform::Sine,
+                        .frequency = 10,
+                        .amplitude = 100,
+                    }>
         signal_generator{"signal_generator"};
     NeuralynxStreamer<DeviceStream, {.address = "127.0.0.1", .port = 5000}> neuralynx_streamer{
         "neuralynx_streamer"};

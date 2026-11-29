@@ -35,16 +35,13 @@ Asset generation will be done after UI is done. This side of the project is park
   | Recorder | Floppy disk |
   | PCIeParallelOutput | D-sub connector |
   | Gain, the template processor | Amplifier |
-  | EventGenerator | Tuning fork, a stand-in |
+  | EventGenerator | Metronome |
 
-- **EventGenerator's tuning fork is a stand-in** (the user on 23 November 2026: "let's go with tuning fork for now, we will replace it later"). What the user was shown before, for whoever draws its replacement:
-  1. Metronome, ticks on a time axis, repeating bolt, emitter, alarm clock: "not good enough, try again, ticks on time axis was a bit good but not enough".
-  2. Impulses on a time axis, pulse source, clock over its ticks, clock signal, events along a timeline, all built on ticks in time: "none, try again", with no reason.
-  3. Bolts on a time axis, clock with a bolt, recurring clock, bolt source, tuning fork: five different ideas, since the reason for the second rejection wasn't known.
-- The brochure: [assets/processor_icons_brochure.html](../../assets/processor_icons_brochure.html) shows every saved icon at several sizes, in both themes, and holds five candidates for each processor that is open, none at present. It is kept for EventGenerator's replacement (the agent's choice: the plan had been to delete it once the icons were saved). Its `icon-data` block holds a copy of each drawing, so a change to an icon is made in both.
+- **EventGenerator's metronome** replaced a tuning fork that had stood in for it (asked for by the user on 29 November 2026: "i hate the event generators icon, can you make it metronome instead").
+- The brochure: [assets/processor_icons_brochure.html](../../assets/processor_icons_brochure.html) shows every saved icon at several sizes, in both themes, and holds five candidates for each processor that is open, none at present. Its `icon-data` block holds a copy of each drawing, so a change to an icon is made in both.
 - Choosing with the brochure: open it in a browser. On each open row, click one candidate, or press **Reject all five** and write what needs to be improved (asked for by the user on 23 November 2026). Then copy from the bottom bar: the picks on one line, then one line for each rejected row with its reason. A rejected row gets five new candidates, drawn from its reason.
 
 ## Open questions
 - Should the filled dots of two processor icons shrink? The crossing point of LevelCrossingDetector and the pins of PCIeParallelOutput were drawn for stroke 2 and kept their size, so they look heavy beside lines of stroke 1 (seen by the agent on 23 November 2026 in a picture of the saved files).
-- Is the brochure deleted once EventGenerator has its final icon?
+- Is the brochure deleted, now that every processor has its icon?
 - Should an About page list the third-party licences? Those of the libraries (ImGui, GLFW, glad, liburing, Ripple Neuromed's xipplib) are not checked yet.
