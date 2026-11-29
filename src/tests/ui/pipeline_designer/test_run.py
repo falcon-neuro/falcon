@@ -1,5 +1,5 @@
 """The Run button: the compiled pipeline started and stopped from the designer, how far the run is
-shown in the bar at the bottom, and what its program writes held by the designer."""
+shown in the top bar, and what its program writes held by the designer."""
 import os
 import time
 from pathlib import Path
@@ -97,6 +97,39 @@ def test_run_starts_the_pipeline_and_the_same_button_stops_it():
         assert designer.state()["run"]["lines"][-1].endswith("log engine: the run ended")
 
 
+def test_state_its_lamp_compile_and_run_stand_in_that_order_and_the_keys_never_move():
+    with Designer() as designer:
+        def assert_in_order():
+            state, lamp, compile_key, run_key = (designer.target(f"top_bar/{name}")
+                                                 for name in ("state", "state_lamp", "compile",
+                                                              "run"))
+            assert state.right <= lamp.left
+            assert lamp.right <= compile_key.left
+            assert compile_key.right < run_key.left
+
+        def keys():
+            return [(designer.target(f"top_bar/{name}").left,
+                     designer.target(f"top_bar/{name}").right) for name in ("compile", "run")]
+
+        assert_in_order()
+        keys_before_compiling = keys()
+
+        compiled_generator_into_logger(designer)
+        assert designer.state()["bar"] == "Compiled"
+        assert_in_order()
+        assert keys() == keys_before_compiling
+
+        # Run reads Stop while the pipeline runs.
+        designer.click("top_bar/run")
+        wait_until(designer, lambda: run_state(designer) == "running", "the pipeline running")
+        assert designer.state()["bar"] == "Running"
+        assert_in_order()
+        assert keys() == keys_before_compiling
+
+        designer.click("top_bar/run")
+        wait_until(designer, lambda: run_state(designer) == "none", "the end of the run")
+
+
 def test_change_to_the_graph_takes_the_run_button_until_the_next_compilation():
     with Designer() as designer:
         compiled_generator_into_logger(designer)
@@ -158,7 +191,7 @@ def test_log_panel_comes_up_with_a_run_and_spans_the_window():
         designer.click("top_bar/run")
         wait_until(designer, lambda: run_state(designer) == "running", "the pipeline running")
         panel = designer.target("log_panel")
-        bar = designer.target("bottom_bar/state")
+        bar = designer.target("bottom_bar/log")
         assert panel.bottom < bar.top
         assert panel.left < designer.target("panel/Recorder").left
         assert panel.right > designer.target("top_bar/compile").left

@@ -1,21 +1,8 @@
 {
     "version": "0.2.0",
-    "inputs": [
-        {
-            "id": "coreFilePath",
-            "type": "promptString",
-            "description": "Path to the core dump file",
-            "default": "${workspaceFolder}/build/output/core"
-        },
-        {
-            "id": "processId",
-            "type": "promptString",
-            "description": "PID of the running falcon process (pgrep falcon)"
-        }
-    ],
     "configurations": [
         {
-            "name": "Debug Falcon",
+            "name": "Debug UI",
             "type": "lldb-dap",
             "request": "launch",
             "program": "${workspaceFolder}/build/output/falcon",
@@ -25,40 +12,35 @@
             "console": "integratedTerminal"
         },
         {
+            // Builds the file open in the editor as a pipeline, with the -O3 that pipelines run
+            // with, and runs it without the UI. Its runs are written to build/runs/.
+            "name": "Debug selected file as pipeline",
+            "type": "lldb-dap",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/falcon_debug_pipeline",
+            "args": [],
+            "cwd": "${workspaceFolder}/build",
+            "preLaunchTask": "build selected file as pipeline",
+            "console": "integratedTerminal"
+        },
+        {
+            // The same at -Og, whose stepping follows the source and keeps most variables.
+            "name": "Debug selected file as pipeline, -Og",
+            "type": "lldb-dap",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/falcon_debug_pipeline_og",
+            "args": [],
+            "cwd": "${workspaceFolder}/build",
+            "preLaunchTask": "build selected file as pipeline, -Og",
+            "console": "integratedTerminal"
+        },
+        {
             // Attaches to an already running falcon, found by its binary path.
             // Needs ptrace permission: same user and kernel.yama.ptrace_scope=0, or root.
             "name": "Attach to running Falcon",
             "type": "lldb-dap",
             "request": "attach",
             "program": "${workspaceFolder}/build/output/falcon"
-        },
-        {
-            // Attaches to a running falcon by PID, for when several falcon processes run.
-            "name": "Attach to Falcon by PID",
-            "type": "lldb-dap",
-            "request": "attach",
-            "program": "${workspaceFolder}/build/output/falcon",
-            // The prompt returns a string and "pid" requires a number, so attach through an lldb command.
-            "attachCommands": [
-                "process attach --pid ${input:processId}"
-            ]
-        },
-        {
-            // Waits for the next falcon to start, then attaches to it.
-            // Start this first, then run falcon from a terminal (e.g. under chrt/taskset).
-            "name": "Attach to next Falcon launch",
-            "type": "lldb-dap",
-            "request": "attach",
-            "program": "${workspaceFolder}/build/output/falcon",
-            "waitFor": true
-        },
-        {
-            // Opens a core dump for post-mortem inspection of a crash.
-            "name": "Debug Falcon core dump",
-            "type": "lldb-dap",
-            "request": "attach",
-            "program": "${workspaceFolder}/build/output/falcon",
-            "coreFile": "${input:coreFilePath}"
         }
     ]
 }

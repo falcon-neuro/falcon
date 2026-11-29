@@ -22,6 +22,46 @@
 			"problemMatcher": []
 		},
 		{
+			"label": "build selected file as pipeline",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"${workspaceFolder}/scripts/build_pipeline_file.sh",
+				"${file}",
+				"falcon_debug_pipeline"
+			],
+			"isBackground": false,
+			"problemMatcher": {
+				"base": "$gcc",
+				"fileLocation": "autoDetect"
+			}
+		},
+		{
+			"label": "build selected file as pipeline, -Og",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"${workspaceFolder}/scripts/build_pipeline_file.sh",
+				"${file}",
+				"falcon_debug_pipeline_og"
+			],
+			"isBackground": false,
+			"problemMatcher": {
+				"base": "$gcc",
+				"fileLocation": "autoDetect"
+			}
+		},
+		{
+			"label": "disassemble last built pipeline",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"${workspaceFolder}/scripts/disassemble_last_pipeline.sh"
+			],
+			"isBackground": false,
+			"problemMatcher": []
+		},
+		{
 			"label": "format",
 			"type": "shell",
 			"command": "sh",
