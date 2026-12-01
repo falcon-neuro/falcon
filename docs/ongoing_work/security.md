@@ -24,7 +24,7 @@ What could make Falcon run code, or use rights, that its user didn't intend, and
 
 ## Open questions
 - **Privileges, what is left**:
-  - Built so far: the engine runs as root only when started by hand with `sudo`; Run doesn't use `sudo`, there is no rule and no setup, and the engine has no lock.
+  - Built so far: the rule, written by the machine setup (see **Full machine access** in machine_setup.md); Run starts the pipeline with `sudo -n` once the UI's check has found the rule, and directly otherwise, e.g. in the UI's tests. Under `sudo` the engine writes to a terminal of `sudo`'s, so the UI takes the terminal's escape codes and `\r` off each line it reads. Seen on the user's machine on 1 December 2026, with the playground pipeline: through `sudo`, PCIeParallelOutput reached its card's port and pulsed its pin, Stop reached the engine ("Ctrl+C received, stopping", then "the run ended"), and the run's folder and log stayed the user's; the Log panel showed its lines without escape codes. Not built: the engine's lock.
   - A home whose path holds characters that a `sudo` rule must escape (e.g. a space).
   - The places beyond `~/falcon/` that the engine must write (e.g. `/dev/null`), found as they come.
   - How machine setup gets root, for every one of its tasks (see machine_setup.md). The agent's thought, not discussed: systemd units at every boot for the settings a restart clears (interrupt batching, interrupt pinning, idle states), since that is how Linux reapplies such settings, and `sudo` for the changes that last (GRUB, `/etc/sysctl.d/`).

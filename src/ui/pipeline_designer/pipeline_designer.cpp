@@ -4,7 +4,6 @@
 #include <array>
 #include <bit>
 #include <cfloat>
-#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -14,13 +13,11 @@
 #include <format>
 #include <functional>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -550,7 +547,8 @@ private:
         if (directory_.has_value()) {
             run_lines_.clear();
             is_log_panel_open_ = true;
-            run_.start(*directory_ / "pipeline");
+            run_.start(*directory_ / "pipeline",
+                       machine_setup_->has_sudo_rule() ? RunPrivilege::Root : RunPrivilege::User);
         }
     }
 
@@ -1013,25 +1011,34 @@ private:
         ImGui::PopFont();
         ImGui::Separator();
         ImGui::Spacing();
-        render_setup_task({
+        const std::string grant_problem = machine_setup_->grant_problem();
+        const bool is_allow_clicked = render_setup_task({
             .ui_driver_name = "full_machine_access",
             .title = "Full machine access",
             .purpose = "Lets pipelines use hardware and realtime features. Asks for your "
                        "password once.",
+            .problem = grant_problem.c_str(),
             .state = machine_setup_->full_machine_access(),
+            .is_busy = machine_setup_->is_granting(),
         });
+        if (is_allow_clicked) {
+            machine_setup_->grant_full_machine_access();
+        }
     }
 
     struct SetupTaskRow {
         const char* ui_driver_name = "";
         const char* title = "";
         const char* purpose = "";
+        const char* problem = "";  // why the last try to do it failed, or empty
         SetupTaskState state = SetupTaskState::Checking;
+        bool is_busy = false;  // being done, so its key can't be clicked again
     };
 
     // One task of the machine's setup, in a box of its own: its name, with at its right a ✓ once
-    // it is done or the key that does it, and under them what it is for.
-    static void render_setup_task(const SetupTaskRow& task) {
+    // it is done or the key that does it, under them what it is for, and why the last try to do it
+    // failed. Returns whether the key was clicked.
+    static bool render_setup_task(const SetupTaskRow& task) {
         ImGui::PushID(task.ui_driver_name);
         ImGui::PushStyleColor(ImGuiCol_ChildBg, block_colour);
         ImGui::PushStyleColor(ImGuiCol_Border, block_border_colour);
@@ -1050,10 +1057,18 @@ private:
         ImGui::TextUnformatted(task.title);
         ImGui::PopFont();
         ImGui::SameLine();
-        render_setup_task_state(task);
+        const bool is_key_clicked = render_setup_task_state(task);
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(task.purpose);
-        ImGui::PopTextWrapPos();
+        if (std::string_view(task.problem).empty()) {
+            ImGui::PopTextWrapPos();
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Text, failed_state_colour);
+            ImGui::TextUnformatted(task.problem);
+            ImGui::PopStyleColor();
+            ImGui::PopTextWrapPos();
+            name_last_item_for_ui_driver({"machine_setup_panel", task.ui_driver_name, "problem"});
+        }
         ImGui::EndChild();
         end_shadow_under_last_child(block_rounding);
         name_last_item_for_ui_driver({"machine_setup_panel", task.ui_driver_name});
@@ -1061,15 +1076,16 @@ private:
         ImGui::PopStyleColor(2);
         ImGui::Spacing();
         ImGui::PopID();
+        return is_key_clicked;
     }
 
     // At the right of a task's name: nothing while it is checked, a ✓ once it is done, and else
-    // the key that does it.
-    static void render_setup_task_state(const SetupTaskRow& task) {
+    // the key that does it. Returns whether that key was clicked.
+    static bool render_setup_task_state(const SetupTaskRow& task) {
         switch (task.state) {
             case SetupTaskState::Checking:
                 ImGui::NewLine();
-                return;
+                return false;
             case SetupTaskState::Done: {
                 const char* const done_mark = icon("check-line");
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
@@ -1077,7 +1093,7 @@ private:
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(ready_state_colour, "%s", done_mark);
                 name_last_item_for_ui_driver({"machine_setup_panel", task.ui_driver_name, "done"});
-                return;
+                return false;
             }
             case SetupTaskState::NotDone:
                 break;
@@ -1086,10 +1102,11 @@ private:
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
                              ImGui::CalcTextSize(key_label).x -
                              (2.0f * ImGui::GetStyle().FramePadding.x));
-        ImGui::BeginDisabled();
-        instrument_key(key_label);
+        ImGui::BeginDisabled(task.is_busy);
+        const bool is_clicked = instrument_key(key_label);
         ImGui::EndDisabled();
         name_last_item_for_ui_driver({"machine_setup_panel", task.ui_driver_name, "allow"});
+        return is_clicked;
     }
 
     // A warning with the number of problems, always in the bar: a click opens the Problems

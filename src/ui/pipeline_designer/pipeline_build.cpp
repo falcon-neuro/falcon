@@ -4,22 +4,15 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <array>
-#include <atomic>
 #include <cerrno>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <iterator>
-#include <memory>
 #include <mutex>
 #include <optional>
-#include <stop_token>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -101,6 +94,7 @@ struct StartedProgram {
 
 struct ProgramResult {
     bool has_succeeded = false;
+    int exit_code = -1;  // -1 for a program that couldn't be started or didn't exit by itself
     std::string output;  // what the program wrote, its errors too
 };
 
@@ -108,7 +102,7 @@ struct ProgramResult {
 [[nodiscard]] inline ProgramResult run_program(std::vector<std::string> arguments) {
     const StartedProgram program = start_program(std::move(arguments));
     if (!program.start_error.empty()) {
-        return {.has_succeeded = false, .output = program.start_error};
+        return {.has_succeeded = false, .exit_code = -1, .output = program.start_error};
     }
     ProgramResult result;
     constexpr std::size_t chunk_size = 4096;
@@ -125,8 +119,10 @@ struct ProgramResult {
     }
     close(program.output_end);
     int status = 0;
-    result.has_succeeded = waitpid(program.process_id, &status, 0) == program.process_id &&
-                           WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (waitpid(program.process_id, &status, 0) == program.process_id && WIFEXITED(status)) {
+        result.exit_code = WEXITSTATUS(status);
+    }
+    result.has_succeeded = result.exit_code == 0;
     return result;
 }
 
