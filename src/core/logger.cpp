@@ -127,8 +127,8 @@ public:
     }
 
     // A line that its caller dates: one from a core's ring, which the main thread dates back to
-    // when it was raised. `count` is how often it happened since its previous line: the throttle
-    // shows the rest only as that count.
+    // when it was raised. `count` is how many occurrences the line stands for: its own and those of
+    // its kind that came while its record waited for the main thread.
     void write(MessageType type, const char* source_name, std::string_view text, u64 count,
                const timespec& wall_clock) noexcept {
         try {
@@ -266,13 +266,6 @@ void log_engine(MessageType type, std::format_string<Arguments...> format,
 // ChannelMask.
 template <typename Type>
 inline constexpr bool IS_CHANNEL_MASK = false;
-
-// The throttle lets one record of a kind into the ring per interval.
-inline constexpr double MESSAGE_INTERVAL_SECONDS = 0.1;  // how often the main thread reads them
-
-[[nodiscard]] u64 message_interval_ticks() noexcept {
-    return static_cast<u64>(tsc_ticks_per_second * MESSAGE_INTERVAL_SECONDS);
-}
 
 template <typename Argument>
 inline constexpr bool IS_MESSAGE_TEXT =
@@ -415,21 +408,63 @@ template <MessageArgument... Arguments>
 using MessageFormatter = std::string (*)(std::string_view format,
                                          const MessageArgumentBytes& bytes);
 
-// One kind of message on one core: a processor's name with a format string. It counts every
-// occurrence, including those the throttle keeps out of the ring.
+// FNV-1a, 64 bits. Two different texts that hash alike count as one kind, so the throttle shows
+// one line for both; at 64 bits that isn't expected.
+inline constexpr u64 TEXT_FINGERPRINT_START = 14695981039346656037ULL;
+inline constexpr u64 TEXT_FINGERPRINT_PRIME = 1099511628211ULL;
+
+template <MessageArgument Argument>
+void add_to_text_fingerprint(u64& fingerprint, const Argument& argument) noexcept {
+    if constexpr (IS_MESSAGE_TEXT<Argument>) {
+        const std::string_view text = formatted(argument);
+        // The length first, so that the texts "ab" and "c" differ from "a" and "bc".
+        fingerprint = (fingerprint ^ static_cast<u64>(text.size())) * TEXT_FINGERPRINT_PRIME;
+        for (const char character : text) {
+            fingerprint =
+                (fingerprint ^ static_cast<unsigned char>(character)) * TEXT_FINGERPRINT_PRIME;
+        }
+    }
+}
+
+template <MessageArgument... Arguments>
+[[nodiscard]] u64 text_fingerprint_of(const Arguments&... arguments) noexcept {
+    u64 fingerprint = TEXT_FINGERPRINT_START;
+    (add_to_text_fingerprint(fingerprint, arguments), ...);
+    return fingerprint;
+}
+
+// A kind's occurrence count, shifted left by one, with the waiting bit below it: whether a record
+// of the kind waits in the ring.
+inline constexpr u64 RECORD_WAITING_BIT = 1;
+inline constexpr u64 ONE_OCCURRENCE = 2;
+
+[[nodiscard]] constexpr u64 occurrence_count_of(u64 count_and_waiting_bit) noexcept {
+    return count_and_waiting_bit >> 1U;
+}
+
+[[nodiscard]] constexpr bool is_record_waiting(u64 count_and_waiting_bit) noexcept {
+    return (count_and_waiting_bit & RECORD_WAITING_BIT) != 0;
+}
+
+// One kind of message on one core: a processor's name, a format string and the texts filled into
+// it, e.g. an EventLogger's slot names, whose lines would otherwise hide each other. Numbers filled
+// in don't make a kind of their own, so a flood of "event 1", "event 2" stays one kind.
 struct MessageKind {
     const char* processor_name = nullptr;
     std::string_view format;
+    u64 text_fingerprint = 0;
     MessageType type = MessageType::Log;
-    bool has_sent_record = false;  // core only
-    u64 last_record_tsc = 0;       // core only
-    std::atomic<u64> occurrence_count = 0;
+    // One word, so that the core adding an occurrence and the main thread taking the waiting
+    // record can't interleave: an occurrence either falls before the taking, into the waiting
+    // record's line, or after it, and then sends a record of its own.
+    std::atomic<u64> count_and_waiting_bit = 0;
 };
 
 struct MessageRecord {
     const MessageKind* kind = nullptr;
     MessageFormatter formatter = nullptr;
     u64 tsc = 0;
+    u64 occurrence_number = 0;  // counted from 1, per kind
     MessageArgumentBytes arguments{};
 };
 
@@ -449,18 +484,21 @@ struct MessageChannel {
     std::array<MessageKind, kind_capacity> kinds{};
 };
 
+// A kind has at most one record in the ring, so a ring with a slot for every kind can't fill.
+static_assert(MessageChannel::record_count >= MessageChannel::kind_capacity);
+
 thread_local MessageChannel* message_channel_of_this_thread = nullptr;  // set by run_on_cores()
 
 // nullptr if the core already has as many kinds as it holds.
 [[nodiscard]] MessageKind* find_message_kind(MessageChannel& channel, MessageType type,
-                                             const char* processor_name,
-                                             std::string_view format) noexcept {
+                                             const char* processor_name, std::string_view format,
+                                             u64 text_fingerprint) noexcept {
     // Only this core adds kinds, so it reads its own latest count.
     const std::size_t kind_count = channel.kind_count.load(std::memory_order_relaxed);
     for (std::size_t kind_index = 0; kind_index < kind_count; ++kind_index) {
         MessageKind& kind = channel.kinds[kind_index];
         if (kind.processor_name == processor_name && kind.format.data() == format.data() &&
-            kind.type == type) {
+            kind.text_fingerprint == text_fingerprint && kind.type == type) {
             return &kind;
         }
     }
@@ -470,50 +508,57 @@ thread_local MessageChannel* message_channel_of_this_thread = nullptr;  // set b
     MessageKind& kind = channel.kinds[kind_count];
     kind.processor_name = processor_name;
     kind.format = format;
+    kind.text_fingerprint = text_fingerprint;
     kind.type = type;
     channel.kind_count.store(kind_count + 1, std::memory_order_release);
     return &kind;
 }
 
-// Core only. A full ring drops the record and counts it.
+// Core only. A full ring drops the record and counts it; see the assert above for why it can't
+// fill.
 template <MessageArgument... Arguments>
-void publish_message_record(MessageChannel& channel, MessageKind& kind, u64 tsc,
-                            const Arguments&... arguments) noexcept {
+[[nodiscard]] bool publish_message_record(MessageChannel& channel, const MessageKind& kind,
+                                          u64 occurrence_number,
+                                          const Arguments&... arguments) noexcept {
     const u64 write_position = channel.write_position.load(std::memory_order_relaxed);
     if (write_position - channel.read_position.load(std::memory_order_acquire) ==
         MessageChannel::record_count) {
         channel.dropped_record_count.fetch_add(1, std::memory_order_relaxed);
-        return;
+        return false;
     }
-    kind.has_sent_record = true;
-    kind.last_record_tsc = tsc;
     MessageRecord& record = channel.records[write_position % MessageChannel::record_count];
     record.kind = &kind;
     record.formatter = &format_stored_message<Arguments...>;
-    record.tsc = tsc;
+    record.tsc = __rdtsc();
+    record.occurrence_number = occurrence_number;
     store_message_arguments(record.arguments, arguments...);
     channel.write_position.store(write_position + 1, std::memory_order_release);
+    return true;
 }
 
+// Only the first occurrence since the main thread took the kind's previous record sends one, so a
+// flood of one kind sends a record per poll at most.
 template <MessageArgument... Arguments>
 void send_through_channel(MessageChannel& channel, MessageType type, ProcessorName name,
                           std::string_view format, const Arguments&... arguments) noexcept {
-    MessageKind* const kind = find_message_kind(channel, type, name.c_str(), format);
+    MessageKind* const kind =
+        find_message_kind(channel, type, name.c_str(), format, text_fingerprint_of(arguments...));
     if (kind == nullptr) {
         channel.dropped_occurrence_count.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    const u64 now = __rdtsc();
-    const bool is_throttled =
-        kind->has_sent_record && now - kind->last_record_tsc < message_interval_ticks();
-    if (!is_throttled) {
-        publish_message_record(channel, *kind, now, arguments...);
+    // Relaxed: the record's contents reach the main thread through the ring's positions.
+    const u64 previous =
+        kind->count_and_waiting_bit.fetch_add(ONE_OCCURRENCE, std::memory_order_relaxed);
+    if (is_record_waiting(previous)) {
+        return;
     }
-    // Counted only once its record is in the ring: the main thread reads the counts before the
-    // records, so it has read the record of every occurrence it counts.
-    // Only this core writes the count, so a load and a store need no locked instruction.
-    kind->occurrence_count.store(kind->occurrence_count.load(std::memory_order_relaxed) + 1,
-                                 std::memory_order_release);
+    // The bit before the record, since the main thread clears it once it has taken the record. It
+    // leaves the word alone while the bit is clear.
+    kind->count_and_waiting_bit.fetch_or(RECORD_WAITING_BIT, std::memory_order_relaxed);
+    if (!publish_message_record(channel, *kind, occurrence_count_of(previous) + 1, arguments...)) {
+        kind->count_and_waiting_bit.fetch_and(~RECORD_WAITING_BIT, std::memory_order_relaxed);
+    }
 }
 
 template <MessageArgument... Arguments>
@@ -581,12 +626,7 @@ template <MessageArgument... Arguments>
 
 // The main thread's side of a core's message channel: what it has reported so far.
 struct ReportedKind {
-    u64 reported_count = 0;
-    std::string text;  // its latest record's, shown again when only its count changes
-    // `text` is a record's that no line has shown yet. A later record doesn't replace it, so the
-    // kind's next line shows its first occurrence since its previous line.
-    bool has_unreported_record = false;
-    u64 unreported_record_tsc = 0;
+    u64 reported_count = 0;  // the occurrences that lines have counted
 };
 
 struct MessageChannelReader {
@@ -597,79 +637,59 @@ struct MessageChannelReader {
     u64 reported_dropped_occurrence_count = 0;
 };
 
-// A core's occurrence counts at one moment.
-struct PolledCounts {
-    std::size_t kind_count = 0;
-    std::array<u64, MessageChannel::kind_capacity> occurrence_counts{};
-};
-
-[[nodiscard]] PolledCounts read_message_counts(const MessageChannel& channel) noexcept {
-    PolledCounts counts;
-    counts.kind_count = channel.kind_count.load(std::memory_order_acquire);
-    for (std::size_t kind_index = 0; kind_index < counts.kind_count; ++kind_index) {
-        counts.occurrence_counts[kind_index] =
-            channel.kinds[kind_index].occurrence_count.load(std::memory_order_acquire);
-    }
-    return counts;
-}
-
-void read_message_records(MessageChannelReader& reader) {
-    MessageChannel& channel = *reader.channel;
-    const u64 write_position = channel.write_position.load(std::memory_order_acquire);
-    for (u64 read_position = channel.read_position.load(std::memory_order_relaxed);
-         read_position != write_position; ++read_position) {
-        const MessageRecord& record = channel.records[read_position % MessageChannel::record_count];
-        const auto kind_index = static_cast<std::size_t>(record.kind - channel.kinds.data());
-        ReportedKind& reported_kind = reader.kinds[kind_index];
-        if (!reported_kind.has_unreported_record) {
-            try {
-                reported_kind.text = record.formatter(record.kind->format, record.arguments);
-            } catch (...) {
-                reported_kind.text = "(its text couldn't be formatted)";
-            }
-            reported_kind.has_unreported_record = true;
-            reported_kind.unreported_record_tsc = record.tsc;
-        }
-        channel.read_position.store(read_position + 1, std::memory_order_release);
-    }
-}
-
 // A line of one poll, kept until every core's are collected, so that they can be written in time
 // order.
 struct PolledLine {
     timespec wall_clock{};
     MessageType type = MessageType::Log;
     const char* source_name = "";
-    std::string_view text;  // its kind's, which stays as it is until the next poll
+    std::string text;
     u64 count = 0;
 };
 
-void collect_message_lines(MessageChannelReader& reader, const PolledCounts& counts,
-                           const ClockReading& now, std::vector<PolledLine>& polled_lines) {
-    const MessageChannel& channel = *reader.channel;
-    for (std::size_t kind_index = 0; kind_index < counts.kind_count; ++kind_index) {
-        const MessageKind& kind = channel.kinds[kind_index];
-        ReportedKind& reported_kind = reader.kinds[kind_index];
-        const u64 occurrence_count = counts.occurrence_counts[kind_index];
-        if (occurrence_count == reported_kind.reported_count) {
-            continue;
+// Takes every waiting record, and with it the count of its kind's occurrences so far, so that its
+// line counts its own occurrence and those that came after it while it waited.
+void take_message_records(MessageChannelReader& reader, std::vector<PolledLine>& polled_lines) {
+    MessageChannel& channel = *reader.channel;
+    const u64 write_position = channel.write_position.load(std::memory_order_acquire);
+    // Read after the write position, so no record taken below is newer than it.
+    const ClockReading now = read_clocks();
+    for (u64 read_position = channel.read_position.load(std::memory_order_relaxed);
+         read_position != write_position; ++read_position) {
+        const MessageRecord& record = channel.records[read_position % MessageChannel::record_count];
+        const auto kind_index = static_cast<std::size_t>(record.kind - channel.kinds.data());
+        MessageKind& kind = channel.kinds[kind_index];
+        const u64 occurrence_number = record.occurrence_number;
+        const timespec wall_clock = wall_clock_of(record.tsc, now);
+        std::string text;
+        try {
+            text = record.formatter(kind.format, record.arguments);
+        } catch (...) {
+            text = "(its text couldn't be formatted)";
         }
-        const timespec wall_clock = reported_kind.has_unreported_record
-                                        ? wall_clock_of(reported_kind.unreported_record_tsc, now)
-                                        : now.wall_clock;
-        const std::string_view text =
-            reported_kind.text.empty()
-                ? std::string_view("(its text was lost: the core's message ring was full)")
-                : std::string_view(reported_kind.text);
+        // The slot is freed before the bit is cleared, so that a kind never holds two slots.
+        channel.read_position.store(read_position + 1, std::memory_order_release);
+        const u64 last_occurrence_number = occurrence_count_of(
+            kind.count_and_waiting_bit.fetch_and(~RECORD_WAITING_BIT, std::memory_order_relaxed));
+        ReportedKind& reported_kind = reader.kinds[kind_index];
+        // Occurrences without a record before this one: the record they sent was dropped.
+        if (occurrence_number > reported_kind.reported_count + 1) {
+            polled_lines.push_back({
+                .wall_clock = wall_clock,
+                .type = kind.type,
+                .source_name = kind.processor_name,
+                .text = "(its text was lost: the core's message ring was full)",
+                .count = occurrence_number - 1 - reported_kind.reported_count,
+            });
+        }
         polled_lines.push_back({
             .wall_clock = wall_clock,
             .type = kind.type,
             .source_name = kind.processor_name,
-            .text = text,
-            .count = occurrence_count - reported_kind.reported_count,
+            .text = std::move(text),
+            .count = last_occurrence_number - occurrence_number + 1,
         });
-        reported_kind.reported_count = occurrence_count;
-        reported_kind.has_unreported_record = false;
+        reported_kind.reported_count = last_occurrence_number;
     }
 }
 
@@ -700,13 +720,7 @@ void report_messages(std::span<MessageChannelReader> readers) noexcept {
     try {
         std::vector<PolledLine> polled_lines;
         for (MessageChannelReader& reader : readers) {
-            // The counts before the records: a core counts an occurrence only once its record is
-            // in the ring, so the record of every occurrence counted here is read below.
-            const PolledCounts counts = read_message_counts(*reader.channel);
-            read_message_records(reader);
-            // Read after the records, so no record is newer than it.
-            const ClockReading now = read_clocks();
-            collect_message_lines(reader, counts, now, polled_lines);
+            take_message_records(reader, polled_lines);
         }
         std::ranges::stable_sort(
             polled_lines, [](const PolledLine& first, const PolledLine& second) {

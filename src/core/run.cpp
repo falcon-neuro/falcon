@@ -375,7 +375,9 @@ sigset_t stop_signals() {
 void wait_for_stop_signal(const sigset_t& signals, std::span<MessageChannelReader> readers) {
     bool is_running_reported = false;
     while (is_pipeline_running) {
-        const timespec timeout{.tv_sec = 0, .tv_nsec = 100'000'000};  // MESSAGE_INTERVAL_SECONDS
+        // Also how often a flood of one kind of message gets a line, since a kind sends its next
+        // record only once the main thread has taken the previous one.
+        const timespec timeout{.tv_sec = 0, .tv_nsec = 100'000'000};
         const int signal_number = sigtimedwait(&signals, nullptr, &timeout);
         if (!is_running_reported && start_barrier->try_wait() && !has_startup_failed) {
             warn_of_cores_with_multiple_inputs();
