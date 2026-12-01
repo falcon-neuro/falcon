@@ -1,10 +1,13 @@
 #pragma once
 #include <x86intrin.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 
@@ -21,9 +24,40 @@ inline constexpr std::size_t BYTES_BETWEEN_CORES = 128;
 
 // --- Run state ---
 
-// Every core's loop runs while it is set. Cleared by run_on_cores() on a stop signal, or by a core
-// whose processor threw.
+// Every core's loop runs while it is set. Cleared by stop_pipeline() only, which also wakes the
+// cores asleep in sleep_until_or_stop().
 std::atomic<bool> is_pipeline_running = true;
+
+std::mutex stop_mutex;
+std::condition_variable stop_signal;
+
+// On a stop signal, or from a core whose processor threw.
+void stop_pipeline() noexcept {
+    try {
+        // Cleared under the lock, so that a sleeper can't miss it between its test of the flag
+        // and its sleep.
+        const std::scoped_lock lock(stop_mutex);
+        is_pipeline_running = false;
+    } catch (...) {
+        // A sleeper that misses the wake-up sees the stop at the end of its sleep, a second at
+        // most.
+        is_pipeline_running = false;
+    }
+    stop_signal.notify_all();
+}
+
+// For an input processor that waits for something due at a time of its own, e.g. its next event:
+// sleeps until `due`, until the run stops, or for a second at most, whichever comes first, so that
+// a stop is seen at once and its core still makes a pass every second. Returns whether `due` has
+// come.
+[[nodiscard]] bool sleep_until_or_stop(std::chrono::steady_clock::time_point due) {
+    constexpr std::chrono::seconds longest_sleep{1};
+    const std::chrono::steady_clock::time_point wake_time =
+        std::min(due, std::chrono::steady_clock::now() + longest_sleep);
+    std::unique_lock lock(stop_mutex);
+    stop_signal.wait_until(lock, wake_time, [] { return !is_pipeline_running.load(); });
+    return std::chrono::steady_clock::now() >= due;
+}
 
 // --- Processor names ---
 

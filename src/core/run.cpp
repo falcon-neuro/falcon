@@ -387,7 +387,7 @@ void wait_for_stop_signal(const sigset_t& signals, std::span<MessageChannelReade
         if (signal_number > 0) {
             log_engine(MessageType::Log, "{} received, stopping",
                        signal_number == SIGINT ? "Ctrl+C" : "SIGTERM");
-            is_pipeline_running = false;
+            stop_pipeline();
         }
         report_everything(readers);
     }
@@ -422,7 +422,7 @@ void end_run_after_core_failure() noexcept {
     } else {
         has_startup_failed = true;
     }
-    is_pipeline_running = false;
+    stop_pipeline();
     if (!has_arrived_at_start_barrier) {
         start_barrier->count_down();  // release the cores waiting at the barrier
     }
@@ -513,7 +513,7 @@ int run_on_cores(int argument_count, char** arguments,
         // so the started ones pass the start barrier, see has_startup_failed and return.
         log_engine(MessageType::Error, "can't start a core's thread: {}", error.what());
         has_startup_failed = true;
-        is_pipeline_running = false;
+        stop_pipeline();
         for (std::size_t missing = threads.size(); missing < core_threads.size(); ++missing) {
             latch.count_down();
         }
