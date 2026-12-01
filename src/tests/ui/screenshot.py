@@ -2,10 +2,12 @@
 """Writes a PNG picture of Falcon's UI, drawn into a window that isn't shown.
 
 usage: python3 src/tests/ui/screenshot.py <picture.png> [--empty | --selected | --welcome]
+                                         [--setup-left]
 
 By default the pipeline designer holds a small example pipeline. --empty leaves it empty,
 --selected also opens the options of one processor, and --welcome shows the welcome screen, which
-Falcon starts on, without a pipeline. Falcon has to be built first.
+Falcon starts on, without a pipeline. Falcon takes the machine's setup as done, so that its panel
+doesn't cover the rest, unless --setup-left is given. Falcon has to be built first.
 """
 import os
 import struct
@@ -48,13 +50,17 @@ def main():
     arguments = sys.argv[1:]
     options = [argument for argument in arguments if argument.startswith("--")]
     paths = [argument for argument in arguments if not argument.startswith("--")]
-    if len(paths) != 1 or any(option not in ("--empty", "--selected", "--welcome") for option in options):
+    known_options = ("--empty", "--selected", "--welcome", "--setup-left")
+    if len(paths) != 1 or any(option not in known_options for option in options):
         sys.exit(__doc__)
     picture_path = Path(paths[0]).resolve()
 
     environment = dict(os.environ)
     environment.pop("FALCON_EXAMPLE_PIPELINE", None)
     environment.pop("FALCON_OPEN_PIPELINE", None)
+    environment.pop("FALCON_MACHINE_SET_UP", None)
+    if "--setup-left" not in options:
+        environment["FALCON_MACHINE_SET_UP"] = "1"
     with tempfile.TemporaryDirectory() as directory:
         ppm_path = Path(directory) / "falcon.ppm"
         environment["FALCON_SCREENSHOT"] = str(ppm_path)

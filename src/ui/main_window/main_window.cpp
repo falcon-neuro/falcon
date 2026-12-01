@@ -15,6 +15,7 @@
 #include "main_window_controller.cpp"
 
 #include "../common/remembered_values.cpp"
+#include "../machine_setup/machine_setup.cpp"
 #include "../pipeline_designer/pipeline_designer.cpp"
 #include "../pipeline_explorer/pipeline_explorer.cpp"
 
@@ -29,6 +30,8 @@ private:
     // What the app keeps between two sessions, in a file of the folder .config under the one that
     // holds the pipelines. Before the designer, which uses it.
     RememberedValues remembered_{remembered_values_file()};
+    // Before the designer, which uses it.
+    MachineSetup machine_setup_;
     PipelineExplorer pipeline_explorer_;
     // The designer of the pipeline that is open; none while the welcome screen shows.
     std::optional<PipelineDesigner> pipeline_designer_;
@@ -58,7 +61,8 @@ private:
             if (std::optional<FoundPipeline> found =
                     pipeline_found_in(*directory / *folder_name, HeaderBlock::Needed)) {
                 if (found->problem.empty()) {
-                    pipeline_designer_.emplace(std::move(found->pipeline), remembered_);
+                    pipeline_designer_.emplace(std::move(found->pipeline), remembered_,
+                                               machine_setup_);
                     return;
                 }
             }
@@ -73,7 +77,7 @@ private:
         if (std::optional<FoundPipeline> found =
                 pipeline_found_in(directory, HeaderBlock::Optional)) {
             if (found->problem.empty()) {
-                pipeline_designer_.emplace(std::move(found->pipeline), remembered_);
+                pipeline_designer_.emplace(std::move(found->pipeline), remembered_, machine_setup_);
             }
             return;
         }
@@ -81,7 +85,7 @@ private:
         if (!std::filesystem::exists(directory / "pipeline.cpp", error)) {
             OpenedPipeline pipeline;
             pipeline.directory = directory;
-            pipeline_designer_.emplace(std::move(pipeline), remembered_);
+            pipeline_designer_.emplace(std::move(pipeline), remembered_, machine_setup_);
         }
     }
 
@@ -112,9 +116,11 @@ public:
           main_viewport_([this] { main_window_controller_.set_left_sidebar_visible(true); },
                          [this] { main_window_controller_.set_bottom_bar_visible(true); }) {
         if (const char* example = std::getenv("FALCON_EXAMPLE_PIPELINE")) {
-            pipeline_designer_.emplace(PipelineDesigner::ExamplePipeline{
-                .is_one_selected = std::string_view(example) == "selected",
-            });
+            pipeline_designer_.emplace(
+                PipelineDesigner::ExamplePipeline{
+                    .is_one_selected = std::string_view(example) == "selected",
+                },
+                machine_setup_);
         } else if (const char* directory = std::getenv("FALCON_OPEN_PIPELINE")) {
             open_pipeline_in(directory);
         } else {
@@ -138,7 +144,7 @@ public:
         pipeline_explorer_.render();
         if (std::optional<OpenedPipeline> opened = pipeline_explorer_.take_opened()) {
             remembered_.remember_text(open_pipeline_name, folder_name_of(opened->directory));
-            pipeline_designer_.emplace(std::move(*opened), remembered_);
+            pipeline_designer_.emplace(std::move(*opened), remembered_, machine_setup_);
         }
     }
 };

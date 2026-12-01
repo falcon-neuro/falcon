@@ -30,6 +30,8 @@ struct DesignerStateBesidesGraph {
     std::span<const BuildProblem> problems;
     bool is_problems_panel_open = false;
     bool is_raw_output_shown = false;
+    bool is_machine_setup_panel_open = false;
+    std::string_view full_machine_access = "checking";  // checking, done or not_done
     std::string_view keeping_note;  // why the pipeline isn't kept as it stands, or empty
     // How far the pipeline's run is: none, starting, running, stopping, start_failed or failed.
     std::string_view run_state = "none";
@@ -204,12 +206,16 @@ struct DesignerStateBesidesGraph {
         json_text(state.build_state), json_text(state.build_text), json_array(problems),
         state.is_problems_panel_open ? "true" : "false",
         state.is_raw_output_shown ? "true" : "false");
+    const std::string machine_setup = std::format(
+        R"({{"is_panel_open":{},"full_machine_access":{}}})",
+        state.is_machine_setup_panel_open ? "true" : "false", json_text(state.full_machine_access));
     return std::format(
         R"({{"screen":"designer","processors":{},"cores":{},"connections":{},"selected":{},"picked":{},)"
         R"("shown_cores":{},"offered_cores":{},"build":{},"keeping_note":{},)"
-        R"("run":{{"state":{},"lines":{}}},"bar":{}}})",
+        R"("run":{{"state":{},"lines":{}}},"bar":{},"machine_setup":{}}})",
         json_array(processors), json_array(cores), json_array(connections), selected,
         picked_port_as_json(graph, state), json_array_of_numbers(state.shown_core_numbers),
         json_array_of_numbers(state.offered_core_numbers), build, json_text(state.keeping_note),
-        json_text(state.run_state), json_array(run_lines), json_text(state.bar_text));
+        json_text(state.run_state), json_array(run_lines), json_text(state.bar_text),
+        machine_setup);
 }

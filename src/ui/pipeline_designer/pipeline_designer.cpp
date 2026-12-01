@@ -32,6 +32,7 @@
 #include "../common/instrument.cpp"
 #include "../common/remembered_values.cpp"
 #include "../common/shadow.cpp"
+#include "../machine_setup/machine_setup.cpp"
 #include "../ui_driver/ui_driver_targets.cpp"
 #include "all_processors.cpp"
 #include "build_problems.cpp"
@@ -65,9 +66,10 @@ public:
     };
 
     // `remembered` holds what the app keeps between two sessions, the sizes of this designer's
-    // panels among it, and must outlive the designer.
-    PipelineDesigner(OpenedPipeline pipeline, RememberedValues& remembered)
-        : remembered_(&remembered) {
+    // panels among it, and must outlive the designer, as must `machine_setup`.
+    PipelineDesigner(OpenedPipeline pipeline, RememberedValues& remembered,
+                     MachineSetup& machine_setup)
+        : remembered_(&remembered), machine_setup_(&machine_setup) {
         right_panel_width_ = remembered.number_or(right_panel_width_name, right_panel_width_);
         log_panel_height_ = remembered.number_or(log_panel_height_name, log_panel_height_);
         graph_ = std::move(pipeline.graph);
@@ -80,7 +82,8 @@ public:
         }
     }
 
-    explicit PipelineDesigner(ExamplePipeline example) {
+    PipelineDesigner(ExamplePipeline example, MachineSetup& machine_setup)
+        : machine_setup_(&machine_setup) {
         add_example_pipeline(example.is_one_selected);
     }
 
@@ -135,16 +138,17 @@ public:
             std::as_const(graph_).find_processor(*selected_processor_) == nullptr) {
             selected_processor_.reset();
         }
-        // The right side holds a processor's options or the problems, never both: a processor
-        // that is selected takes the place of the problems.
+        // The right side holds one panel at a time: a processor that is selected takes the place
+        // of the problems, and the machine's setup, while a task of it is left, takes every
+        // other's (see shown_right_panel()).
         if (selected_processor_ != last_selected_processor_) {
             if (selected_processor_.has_value()) {
                 is_problems_panel_open_ = false;
             }
             last_selected_processor_ = selected_processor_;
         }
-        const bool is_right_panel_shown =
-            is_problems_panel_open_ || selected_processor_.has_value();
+        const RightPanel right_panel = shown_right_panel();
+        const bool is_right_panel_shown = right_panel != RightPanel::None;
         // The panel keeps the cores' area a width worth working in, also in a window made narrow.
         right_panel_width_ =
             std::clamp(right_panel_width_, narrowest_right_panel,
@@ -206,25 +210,30 @@ public:
             ImGui::SameLine(0.0f, 0.0f);
             render_right_panel_edge(space.y);
             ImGui::SameLine(0.0f, 0.0f);
-            const bool is_showing_problems = is_problems_panel_open_;
             ImGui::PushStyleColor(ImGuiCol_ChildBg, SIDE_PANEL_COLOUR);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(side_panel_gutter, padding));
             // ImGui's flags are signed ints by its API
             // NOLINTNEXTLINE(bugprone-signed-bitwise)
-            ImGui::BeginChild(is_showing_problems ? "ProblemsPanel" : "OptionsPanel",
-                              ImVec2(right_panel_width_, space.y),
+            ImGui::BeginChild(child_name_of(right_panel), ImVec2(right_panel_width_, space.y),
                               ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
             ImGui::PopStyleVar();
             ImGui::PopStyleColor();
             draw_edges_of_side_panel(SIDE_PANEL_COLOUR, WindowSide::Left, row_gap);
-            if (is_showing_problems) {
-                render_problems_panel(build_outcome);
-            } else {
-                render_options_panel();
+            switch (right_panel) {
+                case RightPanel::Problems:
+                    render_problems_panel(build_outcome);
+                    break;
+                case RightPanel::MachineSetup:
+                    render_machine_setup_panel();
+                    break;
+                case RightPanel::Options:
+                    render_options_panel();
+                    break;
+                case RightPanel::None:
+                    break;
             }
             ImGui::EndChild();
-            name_last_item_for_ui_driver(
-                {is_showing_problems ? "problems_panel" : "options_panel"});
+            name_last_item_for_ui_driver({ui_driver_name_of(right_panel)});
         }
         if (is_log_panel_open_) {
             render_log_panel_edge(whole_space.x);
@@ -374,6 +383,7 @@ private:
     CpuCores cpu_cores_;
     // What the app keeps between two sessions; null for the example pipeline of a picture.
     RememberedValues* remembered_ = nullptr;
+    MachineSetup* machine_setup_ = nullptr;  // never null
     // The width of the panel at the right, which the user changes by dragging its left edge.
     float right_panel_width_ = 360.0f;
     PipelineBuild build_;
@@ -493,23 +503,26 @@ private:
         if (!ui_driver_targets().is_on()) {
             return;
         }
-        ui_driver_targets().set_state(
-            designer_state_as_json(graph_, {
-                                               .selected_processor = selected_processor_,
-                                               .picked_output = picked_output(),
-                                               .picked_input = picked_input(),
-                                               .shown_core_numbers = shown_core_numbers(),
-                                               .offered_core_numbers = cpu_cores_.offered(),
-                                               .build_state = build_state_name(build_outcome.state),
-                                               .build_text = build_outcome.text,
-                                               .problems = problems_,
-                                               .is_problems_panel_open = is_problems_panel_open_,
-                                               .is_raw_output_shown = is_raw_output_shown_,
-                                               .keeping_note = keeping_note_,
-                                               .run_state = run_state_name(pipeline_state.run),
-                                               .bar_text = bar_state_of(pipeline_state).text,
-                                               .run_lines = &run_lines_,
-                                           }));
+        ui_driver_targets().set_state(designer_state_as_json(
+            graph_,
+            {
+                .selected_processor = selected_processor_,
+                .picked_output = picked_output(),
+                .picked_input = picked_input(),
+                .shown_core_numbers = shown_core_numbers(),
+                .offered_core_numbers = cpu_cores_.offered(),
+                .build_state = build_state_name(build_outcome.state),
+                .build_text = build_outcome.text,
+                .problems = problems_,
+                .is_problems_panel_open = is_problems_panel_open_,
+                .is_raw_output_shown = is_raw_output_shown_,
+                .is_machine_setup_panel_open = shown_right_panel() == RightPanel::MachineSetup,
+                .full_machine_access = setup_task_state_name(machine_setup_->full_machine_access()),
+                .keeping_note = keeping_note_,
+                .run_state = run_state_name(pipeline_state.run),
+                .bar_text = bar_state_of(pipeline_state).text,
+                .run_lines = &run_lines_,
+            }));
     }
 
     // Whether the executable was built from the graph as it stands.
@@ -936,12 +949,147 @@ private:
         name_last_item_for_ui_driver({"log_panel"});
     }
 
+    enum class RightPanel : std::uint8_t {
+        None,
+        Options,
+        Problems,
+        MachineSetup,
+    };
+
+    // The machine's setup is a must: its panel shows while a task of it is left, and only then.
+    [[nodiscard]] RightPanel shown_right_panel() const {
+        if (machine_setup_->has_task_left()) {
+            return RightPanel::MachineSetup;
+        }
+        if (is_problems_panel_open_) {
+            return RightPanel::Problems;
+        }
+        if (selected_processor_.has_value()) {
+            return RightPanel::Options;
+        }
+        return RightPanel::None;
+    }
+
+    // ImGui's name for the panel's child window, which keeps its scrolling apart from the others'.
+    [[nodiscard]] static const char* child_name_of(RightPanel panel) {
+        switch (panel) {
+            case RightPanel::Problems:
+                return "ProblemsPanel";
+            case RightPanel::MachineSetup:
+                return "MachineSetupPanel";
+            case RightPanel::Options:
+            case RightPanel::None:
+                break;
+        }
+        return "OptionsPanel";
+    }
+
+    [[nodiscard]] static const char* ui_driver_name_of(RightPanel panel) {
+        switch (panel) {
+            case RightPanel::Problems:
+                return "problems_panel";
+            case RightPanel::MachineSetup:
+                return "machine_setup_panel";
+            case RightPanel::Options:
+            case RightPanel::None:
+                break;
+        }
+        return "options_panel";
+    }
+
     // Opens the Problems panel in the place of a processor's options, with its list.
     void open_problems_panel() {
         is_problems_panel_open_ = true;
         is_raw_output_shown_ = false;
         selected_processor_.reset();
         last_selected_processor_.reset();
+    }
+
+    // The Machine setup panel, at the right in the place of a processor's options, with no way to
+    // close it: each task of the machine's setup that Falcon does, and whether it is done.
+    void render_machine_setup_panel() {
+        push_bold_font();
+        ImGui::TextUnformatted("Machine setup");
+        ImGui::PopFont();
+        ImGui::Separator();
+        ImGui::Spacing();
+        render_setup_task({
+            .ui_driver_name = "full_machine_access",
+            .title = "Full machine access",
+            .purpose = "Lets pipelines use hardware and realtime features. Asks for your "
+                       "password once.",
+            .state = machine_setup_->full_machine_access(),
+        });
+    }
+
+    struct SetupTaskRow {
+        const char* ui_driver_name = "";
+        const char* title = "";
+        const char* purpose = "";
+        SetupTaskState state = SetupTaskState::Checking;
+    };
+
+    // One task of the machine's setup, in a box of its own: its name, with at its right a ✓ once
+    // it is done or the key that does it, and under them what it is for.
+    static void render_setup_task(const SetupTaskRow& task) {
+        ImGui::PushID(task.ui_driver_name);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, block_colour);
+        ImGui::PushStyleColor(ImGuiCol_Border, block_border_colour);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, block_rounding);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+        // ImGui's flags are signed ints by its API
+        // NOLINTBEGIN(bugprone-signed-bitwise)
+        const ImGuiChildFlags box_flags = ImGuiChildFlags_Borders |
+                                          ImGuiChildFlags_AlwaysUseWindowPadding |
+                                          ImGuiChildFlags_AutoResizeY;
+        // NOLINTEND(bugprone-signed-bitwise)
+        begin_shadow_under_next_child();
+        ImGui::BeginChild("SetupTask", ImVec2(0.0f, 0.0f), box_flags);
+        push_bold_font();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(task.title);
+        ImGui::PopFont();
+        ImGui::SameLine();
+        render_setup_task_state(task);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(task.purpose);
+        ImGui::PopTextWrapPos();
+        ImGui::EndChild();
+        end_shadow_under_last_child(block_rounding);
+        name_last_item_for_ui_driver({"machine_setup_panel", task.ui_driver_name});
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor(2);
+        ImGui::Spacing();
+        ImGui::PopID();
+    }
+
+    // At the right of a task's name: nothing while it is checked, a ✓ once it is done, and else
+    // the key that does it.
+    static void render_setup_task_state(const SetupTaskRow& task) {
+        switch (task.state) {
+            case SetupTaskState::Checking:
+                ImGui::NewLine();
+                return;
+            case SetupTaskState::Done: {
+                const char* const done_mark = icon("check-line");
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
+                                     ImGui::CalcTextSize(done_mark).x);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(ready_state_colour, "%s", done_mark);
+                name_last_item_for_ui_driver({"machine_setup_panel", task.ui_driver_name, "done"});
+                return;
+            }
+            case SetupTaskState::NotDone:
+                break;
+        }
+        constexpr const char* key_label = "Allow";
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
+                             ImGui::CalcTextSize(key_label).x -
+                             (2.0f * ImGui::GetStyle().FramePadding.x));
+        ImGui::BeginDisabled();
+        instrument_key(key_label);
+        ImGui::EndDisabled();
+        name_last_item_for_ui_driver({"machine_setup_panel", task.ui_driver_name, "allow"});
     }
 
     // A warning with the number of problems, always in the bar: a click opens the Problems

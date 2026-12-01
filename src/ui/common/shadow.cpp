@@ -14,9 +14,9 @@ inline void begin_shadow_under_next_child() {
 }
 
 inline void end_shadow_under_last_child(float rounding) {
-    constexpr int layer_count = 12;
+    constexpr int layer_count = 5;
     constexpr float layer_step = 1.0f;
-    constexpr float drop = 3.0f;
+    constexpr float drop = 1.0f;
     const ImVec2 top_left = ImGui::GetItemRectMin();
     const ImVec2 bottom_right = ImGui::GetItemRectMax();
     const ImU32 layer_colour = ImGui::GetColorU32(SHADOW_LAYER_COLOUR);
