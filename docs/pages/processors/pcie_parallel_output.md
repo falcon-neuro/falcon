@@ -6,7 +6,7 @@ description: "Falcon's PCIeParallelOutput: a pulse on one pin of a PCIe parallel
 
 {{ api("PCIeParallelOutput") }} turns each event into a pulse on one data pin of a PCIe parallel port card, for example to trigger a stimulator.
 
-It times the pulse itself: it sets the pin high and sets it low again when it next runs after the pulse width has passed. It therefore needs a core that never sleeps.
+It times the pulse itself: it sets the pin high and sets it low again when it next runs after the pulse width has passed. It therefore needs a core of its own: any other processor on that core would make its pulses last longer.
 
 ## Input
 
@@ -49,7 +49,7 @@ With a pulse width of 1000 µs:
 !!! note "Edge cases"
     - An event that arrives during a pulse is ignored. It neither lengthens the pulse nor starts one afterwards.
     - Events that arrive together start one pulse.
-    - A pulse lasts at least the pulse width. It ends when the output next runs after that, which on a core that never sleeps is the next pass.
+    - A pulse lasts at least the pulse width. It ends when the output next runs after that, which on its own core is the next pass.
     - An event that arrives just as a pulse ends starts the next pulse at once. Between the two pulses the pin is low only for the time of one write to the card, which a connected device may not see.
 
 ## Delay

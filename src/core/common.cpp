@@ -49,7 +49,8 @@ void stop_pipeline() noexcept {
 // For an input processor that waits for something due at a time of its own, e.g. its next event:
 // sleeps until `due`, until the run stops, or for a second at most, whichever comes first, so that
 // a stop is seen at once and its core still makes a pass every second. Returns whether `due` has
-// come.
+// come. The sleep holds back every other processor on the core, so a processor that calls this
+// derives from NeedsItsOwnCore, or the designer lets it share its core.
 [[nodiscard]] bool sleep_until_or_stop(std::chrono::steady_clock::time_point due) {
     constexpr std::chrono::seconds longest_sleep{1};
     const std::chrono::steady_clock::time_point wake_time =

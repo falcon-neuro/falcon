@@ -109,7 +109,7 @@ struct NeuralynxInputOptions {
 /// Reads the raw signal of a Neuralynx acquisition system from the network: a run of its A/D
 /// channels, in µV. It needs a core of its own.
 template <typename OutputStreamInfo, NeuralynxInputOptions options = NeuralynxInputOptions{}>
-struct NeuralynxInput {
+struct NeuralynxInput : NeedsItsOwnCore {
     static_assert(is_ipv4_address(options.address),
                   "the address must be four numbers from 0 to 255 with dots between them, e.g. "
                   "192.168.3.100");

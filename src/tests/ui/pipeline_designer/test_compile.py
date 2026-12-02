@@ -145,7 +145,8 @@ def test_processor_that_needs_its_own_core_keeps_a_shared_core_from_compiling():
 
 def test_every_processor_that_needs_its_own_core_is_refused_beside_another():
     # A designer each: the cores widen with their warnings, so a third would reach past the window.
-    for processor_type in ["EventGenerator", "SignalGenerator", "PCIeParallelOutput"]:
+    for processor_type in ["EventGenerator", "SignalGenerator", "NeuralynxInput",
+                           "RippleNeuromedInput", "PCIeParallelOutput"]:
         with Designer() as designer:
             designer.add_processor(processor_type, core=0)
             assert not designer.has_target("core/0/sharing_warning")
@@ -155,9 +156,10 @@ def test_every_processor_that_needs_its_own_core_is_refused_beside_another():
 
 def test_processors_that_dont_need_their_own_core_share_one():
     with Designer() as designer:
-        designer.add_processor("NeuralynxInput", core=0)
-        designer.add_processor("NeuralynxInput", core=0)
+        designer.add_processor("IirFilter", core=0)
+        designer.add_processor("SpikeDetector", core=0)
         designer.add_processor("Trigger", core=0)
+        designer.add_processor("Recorder", core=0)
         assert not designer.has_target("core/0/sharing_warning")
 
 
