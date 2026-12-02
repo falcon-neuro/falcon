@@ -103,7 +103,7 @@ public:
         // succeeds.
         if (build_outcome.state != last_build_state_) {
             problems_ = problems_of_outcome(build_outcome);
-            name_processors_of(problems_, compiled_pipeline_source(),
+            name_processors_of(problems_, build_outcome.compiled_source,
                                compiled_processors_of_lines_);
             if (build_outcome.state == BuildState::Failed) {
                 open_problems_panel();
