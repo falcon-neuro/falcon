@@ -72,6 +72,8 @@ struct ProcessorDescription {
     // every channel from first_channel to last_channel at sampling_rate, each of them an option or
     // a constant (see stream_started_by).
     bool starts_stream = false;
+    // It derives from NeedsItsOwnCore: no other processor may share its core.
+    bool is_needing_its_own_core = false;
 };
 
 // The three kinds of processor, by their connections, in the order the processors panel lists them.

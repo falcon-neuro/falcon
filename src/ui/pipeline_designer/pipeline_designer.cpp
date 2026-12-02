@@ -1211,7 +1211,8 @@ private:
         ImGui::PopID();
     }
 
-    // A generator on one core, a chain that fans out on a second, and a recorder on a third.
+    // A generator on one core, a chain on a second that fans out to an output on a third and a
+    // recorder on a fourth.
     void add_example_pipeline(bool is_one_selected) {
         const auto add = [this](std::string_view type_name,
                                 int core_number) -> std::optional<ProcessorId> {
@@ -1228,8 +1229,8 @@ private:
         const std::optional<ProcessorId> generator = add("SignalGenerator", 0);
         const std::optional<ProcessorId> detector = add("SpikeDetector", 1);
         const std::optional<ProcessorId> trigger = add("Trigger", 1);
-        const std::optional<ProcessorId> parallel_output = add("PCIeParallelOutput", 1);
-        const std::optional<ProcessorId> recorder = add("Recorder", 2);
+        const std::optional<ProcessorId> parallel_output = add("PCIeParallelOutput", 2);
+        const std::optional<ProcessorId> recorder = add("Recorder", 3);
         if (!generator || !detector || !trigger || !parallel_output || !recorder) {
             return;
         }
@@ -1405,7 +1406,8 @@ private:
         ImGui::PushStyleColor(ImGuiCol_ChildBg,
                               is_isolated ? core_colour : not_isolated_core_colour);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, core_rounding);
-        const bool has_core_problem = has_problem(core_number) || has_too_many_inputs(core_number);
+        const bool has_core_problem =
+            has_problem(core_number) || core_sharing_refusal(core_number).has_value();
         if (has_core_problem) {
             constexpr float marked_border_thickness = 2.0f;
             ImGui::PushStyleColor(ImGuiCol_Border, problem_border_colour());
@@ -1444,7 +1446,7 @@ private:
                 "Everything that must be fast belongs on an isolated core. Slow work, like a "
                 "recorder, is fine here.");
         }
-        render_inputs_line_of_core(core_number);
+        render_core_sharing_line(core_number);
         ImGui::Spacing();
         ImGui::Spacing();
         const std::optional<ProcessorId> next_processor_at_drop =
@@ -1467,41 +1469,13 @@ private:
         ImGui::PopID();
     }
 
-    // What a core's inputs make of it, beside its title: with one, the input that sets the core's
-    // rate; with several, the warning that they can't share it, at once and not only when
-    // Compile refuses them.
-    struct InputsLineOfCore {
-        std::string line;
-        std::string explanation;
-        bool is_warning = false;
-    };
-
-    [[nodiscard]] std::optional<InputsLineOfCore> inputs_line_of_core(int core_number) const {
+    // Shown beside the core's title at once, not only when Compile refuses the pipeline.
+    [[nodiscard]] std::optional<PipelineProblem> core_sharing_refusal(int core_number) const {
         const auto core = std::ranges::find(graph_.cores, core_number, &GraphCore::number);
         if (core == graph_.cores.end()) {
             return std::nullopt;
         }
-        if (std::optional<PipelineProblem> refusal = refusal_of_inputs_of_core(graph_, *core)) {
-            return InputsLineOfCore{
-                .line = "Multiple inputs on the same core",
-                .explanation = std::move(refusal->body),
-                .is_warning = true,
-            };
-        }
-        const std::vector<const GraphProcessor*> inputs = inputs_of_core(graph_, *core);
-        if (inputs.size() != 1) {
-            return std::nullopt;
-        }
-        const std::string& input_name = inputs.front()->name;
-        return InputsLineOfCore{
-            .line = std::format("runs at {}'s rate", input_name),
-            .explanation = std::format(
-                "{} sets the rate of this core. Each time it gives new data, every other "
-                "processor on this core runs once. In between, nothing on this core runs, so data "
-                "from other cores has to wait.",
-                input_name),
-            .is_warning = false,
-        };
+        return refusal_of_core_sharing(graph_, *core);
     }
 
     static constexpr const char* not_isolated_line = "not isolated";
@@ -1517,34 +1491,23 @@ private:
         if (!is_isolated) {
             width += gap + ImGui::CalcTextSize(not_isolated_line).x + info_icon_width;
         }
-        if (const std::optional<InputsLineOfCore> inputs_line = inputs_line_of_core(core_number)) {
-            width += gap + ImGui::CalcTextSize(inputs_line->line.c_str()).x + info_icon_width;
+        if (const std::optional<PipelineProblem> refusal = core_sharing_refusal(core_number)) {
+            width += gap + ImGui::CalcTextSize(refusal->title.c_str()).x + info_icon_width;
         }
         return width;
     }
 
-    void render_inputs_line_of_core(int core_number) {
-        const std::optional<InputsLineOfCore> inputs_line = inputs_line_of_core(core_number);
-        if (!inputs_line.has_value()) {
+    void render_core_sharing_line(int core_number) {
+        const std::optional<PipelineProblem> refusal = core_sharing_refusal(core_number);
+        if (!refusal.has_value()) {
             return;
         }
         ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text,
-                              inputs_line->is_warning ? warning_colour : faint_colour);
-        ImGui::TextUnformatted(inputs_line->line.c_str());
+        ImGui::PushStyleColor(ImGuiCol_Text, warning_colour);
+        ImGui::TextUnformatted(refusal->title.c_str());
         ImGui::PopStyleColor();
-        name_last_item_for_ui_driver({
-            "core",
-            std::to_string(core_number),
-            inputs_line->is_warning ? "inputs_warning" : "rate",
-        });
-        render_info_icon(inputs_line->explanation.c_str());
-    }
-
-    // Whether a core holds more inputs than it can run, which marks it before any compilation.
-    [[nodiscard]] bool has_too_many_inputs(int core_number) const {
-        const auto core = std::ranges::find(graph_.cores, core_number, &GraphCore::number);
-        return core != graph_.cores.end() && inputs_of_core(graph_, *core).size() > 1;
+        name_last_item_for_ui_driver({"core", std::to_string(core_number), "sharing_warning"});
+        render_info_icon(refusal->body.c_str());
     }
 
     // The height of a core's box that holds processors, reckoned for the reason given at
@@ -2361,24 +2324,25 @@ private:
             std::is_floating_point_v<Number> ? "0123456789.-" : "0123456789-";
 
         ImGui::BeginGroup();
-        std::string typed = value;
+        // Plain digits even for a value written another way, e.g. 5e+05 in a pipeline saved before.
+        std::string typed = plain_number_text(number);
         ImGui::SetNextItemWidth(std::max(1.0f, field_width));
         if (render_filtered_field("##value", typed, allowed_characters)) {
             if (const std::optional<Number> typed_number = number_written_as<Number>(typed)) {
-                value = std::format("{}", *typed_number);
+                value = plain_number_text(*typed_number);
             }
         }
         ImGui::SameLine(0.0f, gap);
         const bool is_minus_clicked = instrument_key("-", ImVec2(button_size, button_size));
         name_last_item_for_ui_driver({name.panel_part, name.box, "minus"});
         if (is_minus_clicked && number > std::numeric_limits<Number>::lowest()) {
-            value = std::format("{}", number - Number{1});
+            value = plain_number_text(number - Number{1});
         }
         ImGui::SameLine(0.0f, gap);
         const bool is_plus_clicked = instrument_key("+", ImVec2(button_size, button_size));
         name_last_item_for_ui_driver({name.panel_part, name.box, "plus"});
         if (is_plus_clicked && number < std::numeric_limits<Number>::max()) {
-            value = std::format("{}", number + Number{1});
+            value = plain_number_text(number + Number{1});
         }
         ImGui::EndGroup();
     }

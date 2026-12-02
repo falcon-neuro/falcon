@@ -22,7 +22,6 @@
 #include <format>
 #include <initializer_list>
 #include <latch>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -34,8 +33,7 @@
 #include <typeinfo>
 #include <utility>
 #include <vector>
-#include "input_processors.cpp"
-#include "multiple_inputs_words.cpp"
+#include "own_core.cpp"
 #include "rings.cpp"
 #include "run_log_lines.cpp"
 
@@ -57,20 +55,22 @@ thread_local int core_number_of_this_thread = -1;  // set by run_on_cores()
 std::mutex registered_names_mutex;
 std::vector<std::string_view> registered_names;
 
-// The input processors that exist, each with the core whose thread built it. Guarded by
+// The processors that exist, each with the core whose thread built it. Guarded by
 // registered_names_mutex.
-struct BuiltInput {
+struct BuiltProcessor {
     std::string_view name;
     int core_number = -1;
+    bool is_needing_its_own_core = false;
 };
-std::vector<BuiltInput> built_inputs;
+std::vector<BuiltProcessor> built_processors;
 
 // A processor's `name` member. While it exists, no other processor can take the name, so every
 // line names one processor. It can't be copied, since a copy would register the name again.
 class RegisteredName {
 public:
     // A processor passes itself, `name(processor_name, this)`, so that the engine learns from
-    // its type whether it is an input. Nothing else tells the engine a processor's type. The
+    // its type whether it needs a core of its own. Nothing else tells the engine a processor's
+    // type. The
     // processor isn't built yet, so nothing of it is read. Not a pointer to const: GCC takes one
     // for a read of the unbuilt processor and refuses to compile.
     template <typename ProcessorType>
@@ -82,8 +82,12 @@ public:
         }
         registered_names.push_back(text);
         // A processor built outside a core's thread, e.g. in a test, belongs to no core.
-        if (is_input_processor<ProcessorType>() && core_number_of_this_thread >= 0) {
-            built_inputs.push_back({.name = text, .core_number = core_number_of_this_thread});
+        if (core_number_of_this_thread >= 0) {
+            built_processors.push_back({
+                .name = text,
+                .core_number = core_number_of_this_thread,
+                .is_needing_its_own_core = std::derived_from<ProcessorType, NeedsItsOwnCore>,
+            });
         }
     }
 
@@ -91,7 +95,8 @@ public:
         const std::scoped_lock lock(registered_names_mutex);
         const std::string_view text = name_.c_str();
         std::erase(registered_names, text);
-        std::erase_if(built_inputs, [text](const BuiltInput& input) { return input.name == text; });
+        std::erase_if(built_processors,
+                      [text](const BuiltProcessor& processor) { return processor.name == text; });
     }
 
     RegisteredName(const RegisteredName&) = delete;
@@ -282,26 +287,34 @@ std::filesystem::path run_directory_path;
 
 // --- Reporting ---
 
-// Main thread, once every core has built its processors: a core with more than one input runs at
-// the slowest one's rate, so the others lose data. The designer refuses such a pipeline; one
+// Main thread, once every core has built its processors. The designer refuses such a pipeline; one
 // written by hand only gets this warning.
-void warn_of_cores_with_multiple_inputs() noexcept {
+void warn_of_processors_without_their_own_core() noexcept {
     try {
-        std::map<int, std::vector<std::string>> input_names_by_core;
+        std::vector<std::string> warnings;
         {
             const std::scoped_lock lock(registered_names_mutex);
-            for (const BuiltInput& input : built_inputs) {
-                input_names_by_core[input.core_number].emplace_back(input.name);
+            for (const BuiltProcessor& processor : built_processors) {
+                if (!processor.is_needing_its_own_core) {
+                    continue;
+                }
+                const auto processor_count_of_its_core =
+                    std::ranges::count_if(built_processors, [&](const BuiltProcessor& other) {
+                        return other.core_number == processor.core_number;
+                    });
+                if (processor_count_of_its_core > 1) {
+                    warnings.push_back(
+                        std::format("{}. {}", own_core_title(processor.name),
+                                    own_core_body(processor.name, processor.core_number)));
+                }
             }
         }
-        for (const auto& [core_number, input_names] : input_names_by_core) {
-            if (input_names.size() > 1) {
-                log_engine(MessageType::Warning, "{}. {}", multiple_inputs_title(core_number),
-                           multiple_inputs_body(core_number, input_names));
-            }
+        for (const std::string& warning : warnings) {
+            log_engine(MessageType::Warning, "{}", warning);
         }
     } catch (...) {
-        log_engine(MessageType::Warning, "can't check whether a core holds more than one input");
+        log_engine(MessageType::Warning,
+                   "can't check whether every processor that needs its own core has one");
     }
 }
 
@@ -380,7 +393,7 @@ void wait_for_stop_signal(const sigset_t& signals, std::span<MessageChannelReade
         const timespec timeout{.tv_sec = 0, .tv_nsec = 100'000'000};
         const int signal_number = sigtimedwait(&signals, nullptr, &timeout);
         if (!is_running_reported && start_barrier->try_wait() && !has_startup_failed) {
-            warn_of_cores_with_multiple_inputs();
+            warn_of_processors_without_their_own_core();
             log_engine(MessageType::Log, PIPELINE_IS_RUNNING_LINE);
             is_running_reported = true;
         }

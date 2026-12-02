@@ -69,7 +69,7 @@ struct SignalGeneratorOptions {
 /// band oscillation, optionally on top of a slow LFP wave. It keeps the samples on time itself, so
 /// it needs a core of its own.
 template <typename OutputStreamInfo, SignalGeneratorOptions options>
-struct SignalGenerator {
+struct SignalGenerator : NeedsItsOwnCore {
     static_assert(options.first_channel >= 0, "the first channel can't be negative");
     static_assert(options.last_channel >= options.first_channel,
                   "the last channel can't be before the first");

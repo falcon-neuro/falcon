@@ -110,6 +110,19 @@ def test_number_option_holds_the_number_typed():
         assert option_of(designer, detector, "threshold") == "-42.5"
 
 
+def test_number_with_decimals_is_kept_in_plain_digits_however_large_or_small():
+    with Designer() as designer:
+        output = designer.add_processor("PCIeParallelOutput", core=0)
+        designer.click(f"block/{output}/handle")
+        for typed in ["500000", "5000000", "-500000", "0.0000001", "123456789.25"]:
+            replace_input(designer, "pulse_width_microseconds", typed)
+            assert option_of(designer, output, "pulse_width_microseconds") == typed
+        # A step button writes plain digits too.
+        replace_input(designer, "pulse_width_microseconds", "500000")
+        designer.click("options_panel/input/pulse_width_microseconds", across=0.985)
+        assert option_of(designer, output, "pulse_width_microseconds") == "500001"
+
+
 def test_text_option_follows_each_character_typed():
     with Designer() as designer:
         benchmark = designer.add_processor("LatencyBenchmark", core=0)

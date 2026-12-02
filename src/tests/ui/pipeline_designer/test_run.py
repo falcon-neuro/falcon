@@ -27,10 +27,10 @@ def wait_until(designer, is_reached, what, seconds=SECONDS_FOR_A_RUN_TO_CHANGE):
 
 
 def compiled_generator_into_logger(designer):
-    """An EventGenerator into an EventLogger on core 0, compiled: a pipeline that logs an event a
-    second."""
+    """An EventGenerator on core 0 into an EventLogger on core 1, compiled: a pipeline that logs an
+    event a second."""
     generator = designer.add_processor("EventGenerator", core=0)
-    logger = designer.add_processor("EventLogger", core=0)
+    logger = designer.add_processor("EventLogger", core=1)
     designer.connect((generator, "output"), (logger, "inputs"))
     designer.click("top_bar/compile")
     wait_until(designer, lambda: designer.state()["build"]["state"] != "running",

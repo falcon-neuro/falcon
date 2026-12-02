@@ -27,9 +27,9 @@ def wait_for_the_build(designer):
     raise AssertionError("the build didn't end")
 
 
-def generator_into_logger(designer):
+def generator_into_logger(designer, logger_core=1):
     generator = designer.add_processor("EventGenerator", core=0)
-    logger = designer.add_processor("EventLogger", core=0)
+    logger = designer.add_processor("EventLogger", core=logger_core)
     designer.connect((generator, "output"), (logger, "inputs"))
     return generator, logger
 
@@ -126,30 +126,16 @@ def test_graph_that_cannot_be_written_fails_and_its_problem_comes_up_by_itself()
         assert build_state(designer)["is_panel_open"]
 
 
-def inputs_on_core_0_into_a_recorder(designer, input_types):
-    """Inputs on core 0, each connected to one recorder on core 1, so that nothing but their
-    sharing a core keeps the graph from compiling. Returns the inputs' names."""
-    recorder = designer.add_processor("Recorder", core=1)
-    inputs = []
-    for input_type in input_types:
-        added_input = designer.add_processor(input_type, core=0)
-        designer.connect((added_input, "output"), (recorder, "inputs"))
-        inputs.append(added_input)
-    return inputs
-
-
-def test_two_inputs_on_one_core_keep_the_pipeline_from_compiling():
+def test_processor_that_needs_its_own_core_keeps_a_shared_core_from_compiling():
     with Designer() as designer:
-        event_generator, signal_generator = inputs_on_core_0_into_a_recorder(
-            designer, ["EventGenerator", "SignalGenerator"])
+        generator, _ = generator_into_logger(designer, logger_core=0)
         designer.click("top_bar/compile")
         state = build_state(designer)
         assert state["state"] == "failed"
         assert state["problems"] == [{
-            "title": "Multiple inputs on core 0",
-            "body": "An input sets the rate of its core. With two on one core, the slower input "
-                    "sets it for both, and the faster one loses data. Move "
-                    f"{event_generator} or {signal_generator} to another core.",
+            "title": f"{generator} needs its own core",
+            "body": f"Move {generator} to a core of its own, or the other processors of core 0 to "
+                    "other cores.",
             "place": "",
             "processor": "",
             "core": 0,
@@ -157,67 +143,44 @@ def test_two_inputs_on_one_core_keep_the_pipeline_from_compiling():
         assert state["is_panel_open"]
 
 
-def test_two_inputs_compile_once_one_is_moved_to_another_core():
+def test_every_processor_that_needs_its_own_core_is_refused_beside_another():
+    # A designer each: the cores widen with their warnings, so a third would reach past the window.
+    for processor_type in ["EventGenerator", "SignalGenerator", "PCIeParallelOutput"]:
+        with Designer() as designer:
+            designer.add_processor(processor_type, core=0)
+            assert not designer.has_target("core/0/sharing_warning")
+            designer.add_processor("Recorder", core=0)
+            assert designer.has_target("core/0/sharing_warning"), processor_type
+
+
+def test_processors_that_dont_need_their_own_core_share_one():
     with Designer() as designer:
-        _, signal_generator = inputs_on_core_0_into_a_recorder(
-            designer, ["EventGenerator", "SignalGenerator"])
-        designer.drag_to_drop_place(f"block/{signal_generator}/handle", core=2)
+        designer.add_processor("NeuralynxInput", core=0)
+        designer.add_processor("NeuralynxInput", core=0)
+        designer.add_processor("Trigger", core=0)
+        assert not designer.has_target("core/0/sharing_warning")
+
+
+def test_shared_core_is_shown_before_any_compilation_and_compiles_once_left():
+    with Designer() as designer:
+        _, logger = generator_into_logger(designer, logger_core=0)
+        assert designer.has_target("core/0/sharing_warning")
+        assert build_state(designer)["state"] == "none"
+        designer.drag_to_drop_place(f"block/{logger}/handle", core=2)
         designer.drop()
+        assert not designer.has_target("core/0/sharing_warning")
+        assert not designer.has_target("core/2/sharing_warning")
         designer.click("top_bar/compile")
         assert wait_for_the_build(designer)["state"] == "succeeded"
 
 
-def test_three_inputs_on_one_core_keep_the_pipeline_from_compiling():
+def test_shared_core_is_still_kept():
     with Designer() as designer:
-        first, second, third = inputs_on_core_0_into_a_recorder(
-            designer, ["SignalGenerator", "SignalGenerator", "EventGenerator"])
-        designer.click("top_bar/compile")
-        state = build_state(designer)
-        assert state["state"] == "failed"
-        assert state["problems"] == [{
-            "title": "Multiple inputs on core 0",
-            "body": "An input sets the rate of its core. With several on one core, the slowest "
-                    "input sets it for all, and the faster ones lose data. Keep one of "
-                    f"{first}, {second} or {third} on core 0 and move the others to other cores.",
-            "place": "",
-            "processor": "",
-            "core": 0,
-        }]
-
-
-def test_core_with_one_input_says_whose_rate_it_runs_at():
-    with Designer() as designer:
-        generator_into_logger(designer)
-        assert designer.has_target("core/0/rate")
-        designer.add_processor("Recorder", core=1)
-        assert not designer.has_target("core/1/rate")
-
-
-def test_two_inputs_on_one_core_are_shown_before_any_compilation():
-    with Designer() as designer:
-        _, signal_generator = inputs_on_core_0_into_a_recorder(
-            designer, ["EventGenerator", "SignalGenerator"])
-        assert designer.has_target("core/0/inputs_warning")
-        assert build_state(designer)["state"] == "none"
-        designer.drag_to_drop_place(f"block/{signal_generator}/handle", core=2)
-        designer.drop()
-        assert not designer.has_target("core/0/inputs_warning")
-        assert designer.has_target("core/0/rate") and designer.has_target("core/2/rate")
-
-
-def test_core_with_two_inputs_says_no_rate():
-    with Designer() as designer:
-        inputs_on_core_0_into_a_recorder(designer, ["EventGenerator", "SignalGenerator"])
-        assert not designer.has_target("core/0/rate")
-
-
-def test_two_inputs_on_one_core_are_still_kept():
-    with Designer() as designer:
-        inputs_on_core_0_into_a_recorder(designer, ["EventGenerator", "SignalGenerator"])
+        generator_into_logger(designer, logger_core=0)
         designer.frames(3)
         time.sleep(0.2)
         kept = (prototype_folder(designer) / "pipeline.cpp").read_text()
-        assert "EventGenerator<" in kept and "SignalGenerator<" in kept
+        assert "EventGenerator<" in kept and "EventLogger<" in kept
 
 
 def test_problem_of_the_designer_has_a_title_a_body_and_its_processor():
@@ -282,7 +245,7 @@ def test_panel_goes_when_a_compilation_succeeds():
         designer.frames(2)
         assert build_state(designer)["is_panel_open"]
 
-        generator = designer.add_processor("SignalGenerator", core=0)
+        generator = designer.add_processor("SignalGenerator", core=1)
         designer.connect((generator, "output"), (recorder, "inputs"))
         designer.click("top_bar/compile")
         assert wait_for_the_build(designer)["state"] == "succeeded"

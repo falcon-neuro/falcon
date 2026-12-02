@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -11,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include "processor_list.cpp"
@@ -45,6 +47,28 @@ template <typename Number>
         return std::nullopt;
     }
     return number;
+}
+
+// A number in plain digits, never in exponent form such as 5e+05, with the fewest digits that read
+// back as the same number.
+template <typename Number>
+[[nodiscard]] std::string plain_number_text(Number number) {
+    static_assert(std::is_same_v<Number, double> || std::is_integral_v<Number>,
+                  "a number of the designer is a double or a whole number");
+    if constexpr (std::is_same_v<Number, double>) {
+        // No double takes more in plain digits: a sign, "0.", at most 323 zeros and at most 17
+        // digits.
+        constexpr std::size_t longest_plain_double = 343;
+        std::array<char, longest_plain_double> digits{};
+        const std::to_chars_result result = std::to_chars(
+            digits.data(), digits.data() + digits.size(), number, std::chars_format::fixed);
+        if (result.ec != std::errc{}) {
+            return std::format("{}", number);
+        }
+        return {digits.data(), result.ptr};
+    } else {
+        return std::format("{}", number);
+    }
 }
 
 // What a samples connection carries besides its samples, which are float32: how many channels,
@@ -473,16 +497,21 @@ private:
     }
 };
 
-// The input processors of a core, in the core's order. An input sets the rate of its core's loop,
-// so a core runs well with one at most.
-[[nodiscard]] inline std::vector<const GraphProcessor*> inputs_of_core(const PipelineGraph& graph,
-                                                                       const GraphCore& core) {
-    std::vector<const GraphProcessor*> inputs;
+// The first processor of a core, in the core's order, that needs a core of its own but shares this
+// one, or none.
+[[nodiscard]] inline const GraphProcessor* processor_without_its_own_core(
+    const PipelineGraph& graph, const GraphCore& core) {
+    std::vector<const GraphProcessor*> processors;
     for (const ProcessorId processor_id : core.processors) {
-        const GraphProcessor* const processor = graph.find_processor(processor_id);
-        if (processor != nullptr && processor_kind(*processor->type) == ProcessorKind::Input) {
-            inputs.push_back(processor);
+        if (const GraphProcessor* const processor = graph.find_processor(processor_id)) {
+            processors.push_back(processor);
         }
     }
-    return inputs;
+    if (processors.size() < 2) {
+        return nullptr;
+    }
+    const auto needing_its_own_core = std::ranges::find_if(
+        processors,
+        [](const GraphProcessor* processor) { return processor->type->is_needing_its_own_core; });
+    return needing_its_own_core == processors.end() ? nullptr : *needing_its_own_core;
 }

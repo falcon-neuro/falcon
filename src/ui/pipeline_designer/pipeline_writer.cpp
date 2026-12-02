@@ -9,7 +9,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include "core/multiple_inputs_words.cpp"
+#include "core/own_core.cpp"
 #include "core_layout.cpp"
 #include "pipeline_graph.cpp"
 #include "processor_list.cpp"
@@ -1380,25 +1380,18 @@ struct RingPlace {
     return std::nullopt;
 }
 
-// Why a core can't run its input processors, or none if it can: each input sets the rate of its
-// core's loop, so with two on a core the slower one sets it for both and the faster one falls
-// behind its data.
-[[nodiscard]] inline std::optional<PipelineProblem> refusal_of_inputs_of_core(
+// Why a core can't run its processors together, or none if it can.
+[[nodiscard]] inline std::optional<PipelineProblem> refusal_of_core_sharing(
     const PipelineGraph& graph, const GraphCore& core) {
-    const std::vector<const GraphProcessor*> inputs = inputs_of_core(graph, core);
-    if (inputs.size() < 2) {
+    const GraphProcessor* const processor = processor_without_its_own_core(graph, core);
+    if (processor == nullptr) {
         return std::nullopt;
     }
-    std::vector<std::string> names;
-    names.reserve(inputs.size());
-    for (const GraphProcessor* const input : inputs) {
-        names.push_back(input->name);
-    }
     return PipelineProblem{
-        .title = multiple_inputs_title(core.number),
-        .body = multiple_inputs_body(core.number, names),
-        // A problem of the core: the panel would put one processor's name in front of the words,
-        // which name every input of the core themselves.
+        .title = own_core_title(processor->name),
+        .body = own_core_body(processor->name, core.number),
+        // A problem of the core: the panel would put the processor's name in front of words that
+        // already name it.
         .processor_name = {},
         .core_number = core.number,
     };
@@ -1451,7 +1444,7 @@ struct RingPlace {
         if (!is_for_compiling) {
             break;
         }
-        if (std::optional<PipelineProblem> refusal = refusal_of_inputs_of_core(graph, core)) {
+        if (std::optional<PipelineProblem> refusal = refusal_of_core_sharing(graph, core)) {
             return refusal;
         }
     }
