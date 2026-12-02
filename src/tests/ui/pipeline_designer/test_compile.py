@@ -148,6 +148,10 @@ def test_every_processor_that_needs_its_own_core_is_refused_beside_another():
     for processor_type in ["EventGenerator", "SignalGenerator", "NeuralynxInput",
                            "RippleNeuromedInput", "PCIeParallelOutput"]:
         with Designer() as designer:
+            # The Ripple Neuromed extension isn't on every machine that builds the UI.
+            if (processor_type == "RippleNeuromedInput"
+                    and not designer.has_target("panel/RippleNeuromedInput")):
+                continue
             designer.add_processor(processor_type, core=0)
             assert not designer.has_target("core/0/sharing_warning")
             designer.add_processor("Recorder", core=0)

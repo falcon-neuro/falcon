@@ -5,6 +5,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - develop
+  # Temporary, while the tests are first brought to run here.
+  push:
+    branches:
+      - refactor-3
 
 jobs:
   build-linux:
@@ -54,6 +58,41 @@ jobs:
         run: |
           cd build
           make -j$(nproc)
+
+      - name: Run the tests of the pipeline's writer and reader
+        run: python3 src/tests/ui/pipeline_file/run.py
+
+      - name: Run the tests of the pipeline designer
+        run: |
+          # Falcon's window needs Wayland and OpenGL 4.6, and this machine has neither a display
+          # nor a GPU: weston draws nowhere, and Mesa draws OpenGL in software, told to offer 4.6.
+          sudo apt-get install -y weston
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless --socket=falcon-tests --idle-time=0 > "$RUNNER_TEMP/weston.log" 2>&1 &
+          for attempt in $(seq 100); do
+            if [ -S "$XDG_RUNTIME_DIR/falcon-tests" ]; then
+              break
+            fi
+            sleep 0.1
+          done
+          export WAYLAND_DISPLAY=falcon-tests
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export MESA_GL_VERSION_OVERRIDE=4.6
+          export MESA_GLSL_VERSION_OVERRIDE=460
+          if ! python3 src/tests/ui/pipeline_designer/run.py; then
+            echo "weston's log:"
+            cat "$RUNNER_TEMP/weston.log"
+            exit 1
+          fi
+
+      - name: Keep the pictures of the designer's failed tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-test-failures
+          path: build/ui_test_failures
+          if-no-files-found: ignore
 
       - name: Run clang-tidy
         run: |
