@@ -5,10 +5,6 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - develop
-  # Temporary, while the tests are first brought to run here.
-  push:
-    branches:
-      - refactor-3
 
 jobs:
   build-linux:
