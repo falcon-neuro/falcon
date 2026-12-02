@@ -1,4 +1,5 @@
 #pragma once
+#include <immintrin.h>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -345,16 +346,21 @@ bool wait_at_start_barrier();
 
 // Starts this core's next pass and returns whether the run goes on: a core's loop is
 // `while (next_pass())`. A core's first pass begins at the start barrier, so its loop never runs
-// if startup failed. A core that isn't realtime first waits if the pass before brought it
-// nothing through a ring.
+// if startup failed. After a pass that brought the core nothing through a ring, a core that isn't
+// realtime waits, and a realtime core pauses: PAUSE idles it for a few dozen cycles, which cools
+// it without a measurable delay, since another core's write takes longer than that to arrive.
 [[nodiscard]] bool next_pass() {
     if (pass_number_of_this_thread == 0) [[unlikely]] {
         if (!wait_at_start_barrier()) {
             return false;
         }
     }
-    if (!is_realtime_core_of_this_thread && !has_received_on_this_pass) {
-        wait_for_data();
+    if (!has_received_on_this_pass) {
+        if (is_realtime_core_of_this_thread) {
+            _mm_pause();
+        } else {
+            wait_for_data();
+        }
     }
     has_received_on_this_pass = false;
     ++pass_number_of_this_thread;

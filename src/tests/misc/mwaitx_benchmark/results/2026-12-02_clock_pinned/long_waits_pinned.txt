@@ -1,0 +1,14 @@
+Cores 2 and 3: governor powersave, energy_performance_preference performance,
+scaling_min_freq 5752000 (= cpuinfo_max_freq). Run without sudo.
+
+./build/mwaitx_benchmark --long-waits-only
+TSC 4.292 GHz; waiter on core 2, writer on core 3; early = 1000 ns before the deadline
+energy counter not readable: run with sudo to get watts
+times in ns; work: median time of a fixed piece of work right after waking; returns: MWAITX returns per wait
+
+Long waits: wake on another core's write, MWAITX C0 (ns from the write)
+mode                min   median      p99    p99.9       max     work  returns    pkg W
+1 ms                180      220      331      371       371      731     1.00      n/a
+10 ms               190      200      210      291       291      731     1.02      n/a
+100 ms              200      200      271      271       271      731     1.17      n/a
+1 s                 200      200      220      220       220      731     3.60      n/a
