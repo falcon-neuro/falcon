@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.27)
 # Falcon's version, set by hand before a release: the release's date as year, month and day. The
 # release's tag is this with a v in front.
 project(falcon VERSION 26.11.21 LANGUAGES C CXX)
@@ -251,9 +251,9 @@ target_link_options(falcon_pipeline PRIVATE $<TARGET_PROPERTY:falcon,LINK_OPTION
 target_include_directories(falcon_pipeline PRIVATE src)
 target_link_libraries(falcon_pipeline PRIVATE pthread rt uring ${FALCON_EXTENSION_TARGETS})
 set_target_properties(falcon_pipeline PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
-# The file API answers these queries at the end of every configuration.
-file(WRITE "${CMAKE_BINARY_DIR}/.cmake/api/v1/query/codemodel-v2" "")
-file(WRITE "${CMAKE_BINARY_DIR}/.cmake/api/v1/query/toolchains-v1" "")
+# Asked from here, not through query files written during the configuration: CMake reads those
+# before the configuration starts, so a new build folder would get no reply on its first one.
+cmake_file_api(QUERY API_VERSION 1 CODEMODEL 2 TOOLCHAINS 1)
 set(FALCON_PIPELINE_COMMANDS_FILE "${CMAKE_BINARY_DIR}/generated/pipeline_commands.cpp")
 # Run on every build, since the file API's reply changes name with each configuration; the script
 # rewrites its file only when the command changes.
