@@ -233,16 +233,16 @@ inline void add_logger_of(PipelineGraph& graph, ProcessorId processor_id) {
     return text;
 }
 
-// The pipeline of src/pipelines/monotonous_event_pipeline.cpp as a graph: an EventGenerator into
-// an EventLogger, on core 1.
+// The pipeline of src/pipelines/monotonous_event_pipeline.cpp as a graph: an EventGenerator on
+// core 1, whose events a ring carries to an EventLogger on core 2.
 [[nodiscard]] inline PipelineGraph monotonous_event_graph() {
     PipelineGraph graph;
     graph.name = "Monotonous event";
     graph.description = "An EventGenerator's events, logged one by one.";
-    const ProcessorId generator =
-        add_named(graph, {.type_name = "EventGenerator", .name = "dummy_generator"});
+    const ProcessorId generator = add_named(
+        graph, {.type_name = "EventGenerator", .name = "dummy_generator", .core_number = 1});
     const ProcessorId logger =
-        add_named(graph, {.type_name = "EventLogger", .name = "example_logger"});
+        add_named(graph, {.type_name = "EventLogger", .name = "example_logger", .core_number = 2});
     set_option(graph, generator, {.option_name = "rate", .value = "4"});
     connect_output_to_slots(graph, generator, logger, "inputs");
     return graph;
@@ -253,21 +253,28 @@ inline constexpr std::string_view MONOTONOUS_EVENT_CODE = R"(#include "core/engi
 #include "processors/event_generator.cpp"
 #include "processors/event_logger.cpp"
 
+EventRing<ScheduledEvent, 1, 64> dummy_generator_output_ring_to_core2{"dummy_generator_output_ring_to_core2"};
+
 void core1() {
     EventGenerator<{.rate = 4}> dummy_generator{"dummy_generator"};
-    EventLogger<Slots<Slot<"dummy_generator_output", EventBuffer<ScheduledEvent, 1>>>, {.style = LoggingStyle::EveryEvent}> example_logger{"example_logger"};
-
-    EventBuffer<ScheduledEvent, 1> dummy_generator_output_buffer;
 
     while (next_pass()) {
-        dummy_generator.process({.output = dummy_generator_output_buffer});
-        example_logger.process({.inputs = {dummy_generator_output_buffer}});
+        dummy_generator.process({.output = dummy_generator_output_ring_to_core2});
+    }
+}
+
+void core2() {
+    EventLogger<Slots<Slot<"dummy_generator_output", EventBuffer<ScheduledEvent, 1>>>, {.style = LoggingStyle::EveryEvent}> example_logger{"example_logger"};
+
+    while (next_pass()) {
+        example_logger.process({.inputs = {dummy_generator_output_ring_to_core2}});
     }
 }
 
 int main(int argument_count, char** arguments) {
     return run_on_cores(argument_count, arguments, {
         {.core_number = 1, .entry_point = core1},
+        {.core_number = 2, .entry_point = core2},
     });
 }
 )";
@@ -280,25 +287,32 @@ inline constexpr std::string_view MONOTONOUS_EVENT_BY_HAND =
 #include "../processors/event_generator.cpp"
 #include "../processors/event_logger.cpp"
 
+// Connections
+EventRing<ScheduledEvent, 1, 64> dummy_generator_to_example_logger_events{
+    "dummy_generator_to_example_logger_events"};
+
 void first_core() {
-    // Processors
     EventGenerator<{.rate = 4}> dummy_generator{"dummy_generator"};
+
+    while (next_pass()) {
+        dummy_generator.process({.output = dummy_generator_to_example_logger_events});
+    }
+}
+
+void second_core() {
     EventLogger<Slots<Slot<"dummy_generator_output", EventBuffer<ScheduledEvent, 1>>>>
         example_logger{"example_logger"};
 
-    // Connections
-    EventBuffer<ScheduledEvent, 1> dummy_generator_to_example_logger_event_buffer;
-
     while (next_pass()) {
-        dummy_generator.process({.output = dummy_generator_to_example_logger_event_buffer});
         example_logger.process({
-            .inputs = {dummy_generator_to_example_logger_event_buffer},  /* the one event */
+            .inputs = {dummy_generator_to_example_logger_events},  /* the one event */
         });
     }
 }
 
 int main() {
-    return run_on_cores("monotonous_event", {{.core_number = 1, .entry_point = first_core}});
+    return run_on_cores("monotonous_event", {{.core_number = 1, .entry_point = first_core},
+                                             {.core_number = 2, .entry_point = second_core}});
 }
 )";
 
@@ -587,7 +601,7 @@ inline void test_reader_takes_a_core_that_is_not_realtime(Failures& failures) {
         return;
     }
     expect_text_holds(failures, "the graph that was read", described(*read),
-                      "core 8 (not realtime): dummy_generator example_logger");
+                      "core 8 (not realtime): dummy_generator\n");
     const WrittenText written = write_pipeline(*read);
     expect_text_holds(failures, "the text written from it", text_or_problem_of(written),
                       "{.core_number = 8, .entry_point = core8, .is_realtime = false},");
@@ -662,26 +676,32 @@ inline void test_ring_to_a_core_that_is_not_realtime_has_more_slots(Failures& fa
 inline void test_buffer_that_also_feeds_a_ring(Failures& failures) {
     PipelineGraph graph;
     const ProcessorId generator = add_named(
-        graph, {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 4});
+        graph, {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 3});
+    const ProcessorId filter =
+        add_named(graph, {.type_name = "FirFilter", .name = "fir_filter", .core_number = 4});
     const ProcessorId near_detector =
         add_named(graph, {.type_name = "SpikeDetector", .name = "near_detector", .core_number = 4});
     const ProcessorId far_detector =
         add_named(graph, {.type_name = "SpikeDetector", .name = "far_detector", .core_number = 5});
-    connect_output_to_input(graph, generator, near_detector);
-    connect_output_to_input(graph, generator, far_detector);
+    set_option(graph, filter, {.option_name = "design_rate", .value = "30000.0"});
+    set_option(graph, filter, {.option_name = "taps", .value = "{0.5, 0.5}"});
+    connect_output_to_input(graph, generator, filter);
+    connect_output_to_input(graph, filter, near_detector);
+    connect_output_to_input(graph, filter, far_detector);
     add_logger_of(graph, near_detector);
     add_logger_of(graph, far_detector);
     const WrittenText written = write_pipeline(graph);
     const std::string text = text_or_problem_of(written);
     expect_text_holds(failures, "the buffer's declaration", text,
-                      "    SampleBuffer<SignalGeneratorStream> signal_generator_output_buffer"
-                      "{signal_generator_output_ring_to_core5};\n");
+                      "    SampleBuffer<SignalGeneratorStream> fir_filter_output_buffer"
+                      "{fir_filter_output_ring_to_core5};\n");
     expect_text_holds(failures, "the writer's call", text,
-                      "signal_generator.process({.output = signal_generator_output_buffer});");
+                      "fir_filter.process({.input = signal_generator_output_ring_to_core4, "
+                      ".output = fir_filter_output_buffer});");
     expect_text_holds(failures, "the call of the reader on the same core", text,
-                      "near_detector.process({.input = signal_generator_output_buffer, ");
+                      "near_detector.process({.input = fir_filter_output_buffer, ");
     expect_text_holds(failures, "the call of the reader on the other core", text,
-                      "far_detector.process({.input = signal_generator_output_ring_to_core5, ");
+                      "far_detector.process({.input = fir_filter_output_ring_to_core5, ");
     expect_equal_texts(failures, "the graph that was read back", described_after_round_trip(graph),
                        described(graph));
 }
@@ -868,21 +888,27 @@ inline void test_renamed_output_names_its_buffer_and_its_rings(Failures& failure
                       "output signal_generator.output is named raw_signal\n");
 
     // An output that only an input of its own core reads has its name in its buffer's alone.
-    PipelineGraph on_one_core;
+    PipelineGraph read_on_its_core;
     const ProcessorId generator =
-        add_named(on_one_core,
-                  {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 4});
-    const ProcessorId detector = add_named(
-        on_one_core, {.type_name = "SpikeDetector", .name = "spike_detector", .core_number = 4});
-    connect_output_to_input(on_one_core, generator, detector);
-    add_logger_of(on_one_core, detector);
-    rename_output(on_one_core, generator, "raw_signal");
-    const WrittenText written_on_one_core = write_pipeline(on_one_core);
+        add_named(read_on_its_core,
+                  {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 3});
+    const ProcessorId filter = add_named(
+        read_on_its_core, {.type_name = "FirFilter", .name = "fir_filter", .core_number = 4});
+    const ProcessorId detector =
+        add_named(read_on_its_core,
+                  {.type_name = "SpikeDetector", .name = "spike_detector", .core_number = 4});
+    set_option(read_on_its_core, filter, {.option_name = "design_rate", .value = "30000.0"});
+    set_option(read_on_its_core, filter, {.option_name = "taps", .value = "{0.5, 0.5}"});
+    connect_output_to_input(read_on_its_core, generator, filter);
+    connect_output_to_input(read_on_its_core, filter, detector);
+    add_logger_of(read_on_its_core, detector);
+    rename_output(read_on_its_core, filter, "filtered_signal");
+    const WrittenText written_read_on_its_core = write_pipeline(read_on_its_core);
     expect_text_holds(failures, "the buffer of an output without a slot",
-                      text_or_problem_of(written_on_one_core),
-                      "    SampleBuffer<SignalGeneratorStream> raw_signal_buffer;\n");
-    expect_equal_texts(failures, "the graph on one core that was read back",
-                       described_after_round_trip(on_one_core), described(on_one_core));
+                      text_or_problem_of(written_read_on_its_core),
+                      "    SampleBuffer<SignalGeneratorStream> filtered_signal_buffer;\n");
+    expect_equal_texts(failures, "the graph with an output read on its own core, read back",
+                       described_after_round_trip(read_on_its_core), described(read_on_its_core));
 }
 
 // What a graph gives when it is written to keep, read back, and described; or why that didn't
@@ -981,21 +1007,21 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                                                       .part = "EventGenerator<",
                                                       .with = "Oscillator<",
                                                   })),
-                      "line 6: `Oscillator` is no kind of processor");
+                      "line 8: `Oscillator` is no kind of processor");
     expect_text_holds(failures, "an option the kind doesn't have",
                       refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                                   {
                                                       .part = ".rate = 4",
                                                       .with = ".speed = 4",
                                                   })),
-                      "line 6: a EventGenerator has no option speed");
+                      "line 8: a EventGenerator has no option speed");
     expect_text_holds(failures, "a variable outside the cores' functions",
                       refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                                   {
                                                       .part = "void core1",
                                                       .with = "static int count = 0;\nvoid core1",
                                                   })),
-                      "line 5: the reader doesn't read what starts with `static`");
+                      "line 7: the reader doesn't read what starts with `static`");
     expect_text_holds(
         failures, "a type that is named once and used for several",
         refusal_of_text(replaced_in(
@@ -1004,22 +1030,21 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                 .part = "void core1",
                 .with = "using QuickGenerator = EventGenerator<{.rate = 4}>;\nvoid core1",
             })),
-        "line 5: the reader reads `using` for a stream alone");
+        "line 7: the reader reads `using` for a stream alone");
     expect_text_holds(
         failures, "a buffer that no output writes",
-        refusal_of_text(replaced_in(
-            MONOTONOUS_EVENT_CODE,
-            {
-                .part = "dummy_generator.process({.output = dummy_generator_output_buffer});",
-                .with = "dummy_generator.process({});",
-            })),
-        "line 13: no output writes the buffer dummy_generator_output_buffer");
+        refusal_of_text(replaced_in(SPIKE_DETECTOR_CODE,
+                                    {
+                                        .part = ", .output = spike_detector_output_buffer",
+                                        .with = "",
+                                    })),
+        "line 26: no output writes the buffer spike_detector_output_buffer");
     expect_text_holds(
         failures, "a processor that the loop doesn't call",
         refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                     {
                                         .part = "        example_logger.process({.inputs = "
-                                                "{dummy_generator_output_buffer}});\n",
+                                                "{dummy_generator_output_ring_to_core2}});\n",
                                         .with = "",
                                     })),
         "example_logger is declared, and the loop never calls it");
@@ -1030,7 +1055,7 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                               .part = "EventGenerator<{.rate = 4}> dummy_generator",
                               .with = "SignalGenerator<Stream, {.frequency = 5}> dummy_generator",
                           })),
-                      "line 6: `Stream` names no stream of this file");
+                      "line 8: `Stream` names no stream of this file");
     expect_text_holds(
         failures, "an option whose value names a stream",
         refusal_of_text(replaced_in(SPIKE_DETECTOR_CODE,
@@ -1053,9 +1078,9 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                       refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                                   {
                                                       .part = ".entry_point = core1",
-                                                      .with = ".entry_point = core2",
+                                                      .with = ".entry_point = core3",
                                                   })),
-                      "main() names core2, which the file doesn't define");
+                      "main() names core3, which the file doesn't define");
     expect_text_holds(
         failures, "a list in braces for a port that takes one connection",
         refusal_of_text(replaced_in(SPIKE_DETECTOR_CODE,
@@ -1133,18 +1158,25 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
 }
 
 inline void test_writer_calls_a_processor_after_those_it_reads_from(Failures& failures) {
-    // Two chains on one core, with the readers in front of their writers in the core's list.
+    // Two chains on core 3, each fed by a generator on a core of its own, with the readers in
+    // front of their writers in core 3's list.
     PipelineGraph graph;
     const ProcessorId second_logger =
-        add_named(graph, {.type_name = "EventLogger", .name = "second_logger"});
+        add_named(graph, {.type_name = "EventLogger", .name = "second_logger", .core_number = 3});
     const ProcessorId first_logger =
-        add_named(graph, {.type_name = "EventLogger", .name = "first_logger"});
-    const ProcessorId first_generator =
-        add_named(graph, {.type_name = "EventGenerator", .name = "first_generator"});
-    const ProcessorId second_generator =
-        add_named(graph, {.type_name = "EventGenerator", .name = "second_generator"});
-    connect_output_to_slots(graph, first_generator, first_logger, "inputs");
-    connect_output_to_slots(graph, second_generator, second_logger, "inputs");
+        add_named(graph, {.type_name = "EventLogger", .name = "first_logger", .core_number = 3});
+    const ProcessorId first_detector = add_named(
+        graph, {.type_name = "SpikeDetector", .name = "first_detector", .core_number = 3});
+    const ProcessorId second_detector = add_named(
+        graph, {.type_name = "SpikeDetector", .name = "second_detector", .core_number = 3});
+    const ProcessorId first_generator = add_named(
+        graph, {.type_name = "SignalGenerator", .name = "first_generator", .core_number = 1});
+    const ProcessorId second_generator = add_named(
+        graph, {.type_name = "SignalGenerator", .name = "second_generator", .core_number = 2});
+    connect_output_to_input(graph, first_generator, first_detector);
+    connect_output_to_input(graph, second_generator, second_detector);
+    connect_output_to_slots(graph, first_detector, first_logger, "inputs");
+    connect_output_to_slots(graph, second_detector, second_logger, "inputs");
     const WrittenText written = write_pipeline(graph);
     if (!written.has_value()) {
         failures.push_back(
@@ -1154,10 +1186,13 @@ inline void test_writer_calls_a_processor_after_those_it_reads_from(Failures& fa
     expect_text_holds(
         failures, "the loop that was written", *written,
         "    while (next_pass()) {\n"
-        "        first_generator.process({.output = first_generator_output_buffer});\n"
-        "        first_logger.process({.inputs = {first_generator_output_buffer}});\n"
-        "        second_generator.process({.output = second_generator_output_buffer});\n"
-        "        second_logger.process({.inputs = {second_generator_output_buffer}});\n"
+        "        first_detector.process({.input = first_generator_output_ring_to_core3, "
+        ".output = first_detector_output_buffer});\n"
+        "        first_logger.process({.inputs = {first_detector_output_buffer}});\n"
+        "        second_detector.process({.input = "
+        "second_generator_output_ring_to_core3, "
+        ".output = second_detector_output_buffer});\n"
+        "        second_logger.process({.inputs = {second_detector_output_buffer}});\n"
         "    }\n");
 }
 
