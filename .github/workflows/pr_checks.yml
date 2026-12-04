@@ -51,9 +51,7 @@ jobs:
             -DCMAKE_CXX_COMPILER=$gcc_directory/g++-16
 
       - name: Build project
-        run: |
-          cd build
-          make -j$(nproc)
+        run: sh scripts/make.sh
 
       - name: Run the tests of the pipeline's writer and reader
         run: python3 src/tests/ui/pipeline_file/run.py
