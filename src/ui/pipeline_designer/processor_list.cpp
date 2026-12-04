@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <span>
 
@@ -71,4 +72,27 @@ struct ProcessorDescription {
     // every channel from first_channel to last_channel at sampling_rate, each of them an option or
     // a constant (see stream_started_by).
     bool starts_stream = false;
+    // It derives from NeedsItsOwnCore: no other processor may share its core.
+    bool is_needing_its_own_core = false;
 };
+
+// The three kinds of processor, by their connections, in the order the processors panel lists them.
+enum class ProcessorKind : std::uint8_t { Input, Operator, Output };
+
+// An input processor has only outputs, an output processor only inputs, and an operator both. A
+// processor without connections counts as an operator, so that the panel lists it all the same.
+[[nodiscard]] inline ProcessorKind processor_kind(const ProcessorDescription& processor) {
+    const bool has_input = std::ranges::any_of(processor.ports, [](const PortDescription& port) {
+        return port.direction == PortDirection::Input;
+    });
+    const bool has_output = std::ranges::any_of(processor.ports, [](const PortDescription& port) {
+        return port.direction == PortDirection::Output;
+    });
+    if (has_output && !has_input) {
+        return ProcessorKind::Input;
+    }
+    if (has_input && !has_output) {
+        return ProcessorKind::Output;
+    }
+    return ProcessorKind::Operator;
+}

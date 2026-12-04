@@ -47,7 +47,7 @@ struct FirFilter {
         SampleOutputBuffer<InputStreamInfo> output;
     };
 
-    explicit FirFilter(ProcessorName processor_name) : name(processor_name) {}
+    explicit FirFilter(ProcessorName processor_name) : name(processor_name, this) {}
 
     RegisteredName name;
 

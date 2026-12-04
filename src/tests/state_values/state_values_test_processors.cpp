@@ -26,7 +26,7 @@ struct DetectionPauser {
     };
 
     explicit DetectionPauser(ProcessorName processor_name)
-        : name(processor_name),
+        : name(processor_name, this),
           pause_ticks_(static_cast<u64>(options.pause_milliseconds / milliseconds_per_second *
                                         tsc_ticks_per_second)) {}
 

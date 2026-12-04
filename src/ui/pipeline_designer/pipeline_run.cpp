@@ -34,6 +34,39 @@ enum class RunState : std::uint8_t {
     return state == RunState::Starting || state == RunState::Running || state == RunState::Stopping;
 }
 
+enum class RunPrivilege : std::uint8_t {
+    User,
+    Root,  // through sudo, which the machine setup's rule lets run a pipeline without a password
+};
+
+// A line as the program meant it. Through sudo, the program writes to a terminal of sudo's, so it
+// styles its lines with the terminal's escape codes and the terminal ends them with "\r\n".
+[[nodiscard]] inline std::string without_terminal_codes(std::string_view line) {
+    constexpr char escape = '\x1b';
+    std::string plain;
+    plain.reserve(line.size());
+    std::size_t position = 0;
+    while (position < line.size()) {
+        const bool is_code_start =
+            line[position] == escape && position + 1 < line.size() && line[position + 1] == '[';
+        if (!is_code_start) {
+            plain.push_back(line[position]);
+            ++position;
+            continue;
+        }
+        // A code is its two first characters, then numbers and separators, then one letter.
+        position += 2;
+        while (position < line.size() && (line[position] < '@' || line[position] > '~')) {
+            ++position;
+        }
+        ++position;
+    }
+    while (plain.ends_with('\r')) {
+        plain.pop_back();
+    }
+    return plain;
+}
+
 // One run at a time.
 class PipelineRun {
 public:
@@ -47,7 +80,7 @@ public:
     ~PipelineRun() { stop(); }
 
     // Starts this executable. Does nothing while a run is on.
-    void start(const std::filesystem::path& executable) {
+    void start(const std::filesystem::path& executable, RunPrivilege privilege) {
         {
             const std::scoped_lock lock(mutex_);
             if (is_run_on(state_)) {
@@ -56,7 +89,10 @@ public:
             state_ = RunState::Starting;
             new_lines_.clear();
         }
-        const StartedProgram program = start_program({executable.string()});
+        // sudo hands a stop on to the program, so stop() reaches it through sudo's process.
+        const StartedProgram program = privilege == RunPrivilege::Root
+                                           ? start_program({"sudo", "-n", executable.string()})
+                                           : start_program({executable.string()});
         if (!program.start_error.empty()) {
             const std::scoped_lock lock(mutex_);
             new_lines_.push_back(program.start_error);
@@ -104,7 +140,8 @@ private:
         return std::format(" log engine: {}", PIPELINE_IS_RUNNING_LINE);
     }
 
-    void take_line(std::string line, const std::string& running_line_end) {
+    void take_line(std::string_view written_line, const std::string& running_line_end) {
+        std::string line = without_terminal_codes(written_line);
         const std::scoped_lock lock(mutex_);
         if (state_ == RunState::Starting && line.ends_with(running_line_end)) {
             state_ = RunState::Running;
@@ -136,7 +173,7 @@ private:
         }
         close(program.output_end);
         if (!unfinished_line.empty()) {
-            take_line(std::move(unfinished_line), running_line_end);
+            take_line(unfinished_line, running_line_end);
         }
         // Waited for without being let go yet: until it is let go its number is no other
         // program's, so a stop asked for meanwhile can't reach a stranger.

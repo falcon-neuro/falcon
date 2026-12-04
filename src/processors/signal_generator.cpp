@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
-#include <thread>
 #include "../core/engine.cpp"
 
 // SignalGenerator: stands in for acquisition hardware when testing. It outputs a sine wave, a
@@ -70,7 +69,7 @@ struct SignalGeneratorOptions {
 /// band oscillation, optionally on top of a slow LFP wave. It keeps the samples on time itself, so
 /// it needs a core of its own.
 template <typename OutputStreamInfo, SignalGeneratorOptions options>
-struct SignalGenerator {
+struct SignalGenerator : NeedsItsOwnCore {
     static_assert(options.first_channel >= 0, "the first channel can't be negative");
     static_assert(options.last_channel >= options.first_channel,
                   "the last channel can't be before the first");
@@ -113,7 +112,7 @@ struct SignalGenerator {
 
     // Runs on the core's own thread, so it sets that thread's timer slack: Linux lets a normal
     // thread's sleep end up to 50 µs late, longer than a whole period at 30 kHz.
-    explicit SignalGenerator(ProcessorName processor_name) : name(processor_name) {
+    explicit SignalGenerator(ProcessorName processor_name) : name(processor_name, this) {
         if (prctl(PR_SET_TIMERSLACK, 1UL) != 0) {
             fail(name, "can't set the thread's timer slack");
         }
@@ -132,7 +131,11 @@ struct SignalGenerator {
         const steady_clock::time_point due = due_time();
         const steady_clock::time_point busy_spin_start = due - busy_spin_duration();
         if (steady_clock::now() < busy_spin_start) {
-            std::this_thread::sleep_until(busy_spin_start);
+            // A pass that ends before the sample is due gives none, as an input does that has
+            // received nothing.
+            if (!sleep_until_or_stop(busy_spin_start)) {
+                return;
+            }
             record_wake_up_delay(steady_clock::now() - busy_spin_start);
         }
         while (steady_clock::now() < due) {

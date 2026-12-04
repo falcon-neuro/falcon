@@ -55,7 +55,7 @@ struct RippleDetector {
         std::optional<StateOutput<bool, false>> is_in_lockout = std::nullopt;
     };
 
-    explicit RippleDetector(ProcessorName processor_name) : name(processor_name) {}
+    explicit RippleDetector(ProcessorName processor_name) : name(processor_name, this) {}
 
     RegisteredName name;
 

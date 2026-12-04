@@ -50,7 +50,7 @@ struct LatencyBenchmark {
     // Value-initialising the rows writes every page now, so the loop never takes a page fault on
     // its first row in a page.
     explicit LatencyBenchmark(ProcessorName processor_name)
-        : name(processor_name), rows_(row_capacity) {
+        : name(processor_name, this), rows_(row_capacity) {
         check_that_tsc_is_usable(name);
         csv_path_ = (run_directory() / options.file_name.c_str()).string();
         csv_file_ = create_file(name, csv_path_);

@@ -71,6 +71,7 @@ words:
   - insertf
   - Integerv
   - isautonomous
+  - isolcpus
   - IWYU
   - kbhit
   - keypair

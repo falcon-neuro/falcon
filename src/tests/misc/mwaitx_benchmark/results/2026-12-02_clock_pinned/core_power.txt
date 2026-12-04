@@ -1,0 +1,24 @@
+First with cores 2 and 3 pinned (governor powersave, energy_performance_preference performance,
+scaling_min_freq 5752000), then unpinned (governor performance, scaling_min_freq 621000).
+
+sudo ./build/mwaitx_benchmark --core-power
+TSC 4.292 GHz; waiter on core 2, writer on core 3; early = 1000 ns before the deadline
+times in ns; work: median time of a fixed piece of work right after waking; returns: MWAITX returns per wait
+core 2: lowest performance level allowed 166, nominal 124
+
+Core 2 power, 5 s in each way of waiting
+mode             core W
+idle               0.04
+mwaitx C0          1.58
+spin               4.41
+
+sudo ./build/mwaitx_benchmark --core-power
+TSC 4.292 GHz; waiter on core 2, writer on core 3; early = 1000 ns before the deadline
+times in ns; work: median time of a fixed piece of work right after waking; returns: MWAITX returns per wait
+core 2: lowest performance level allowed 124, nominal 124
+
+Core 2 power, 5 s in each way of waiting
+mode             core W
+idle               0.03
+mwaitx C0          1.03
+spin               4.43

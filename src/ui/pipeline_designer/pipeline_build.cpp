@@ -4,38 +4,32 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <array>
-#include <atomic>
 #include <cerrno>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <iterator>
-#include <memory>
 #include <mutex>
 #include <optional>
-#include <stop_token>
 #include <string>
-#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
 #include "../common/files.cpp"
 #include "build_problems.cpp"
+#include "pipeline_commands.cpp"
 
 // Compiles a pipeline.cpp into its pipeline's directory beside the UI's thread, so that the window
-// stays usable meanwhile. The repository's own build does the compiling: the file is copied to
-// the one place that the build's target falcon_pipeline compiles, and the executable is copied
-// back into the pipeline's directory.
+// stays usable meanwhile. The compiler runs with the build's own command for a pipeline (see
+// write_pipeline_commands.py), on a copy of the text in a folder of its own, so that compiles of
+// several pipelines, e.g. in two windows, run at once without touching each other's files.
 
-// The one file that the build's target falcon_pipeline compiles, which is the file that a
-// compiler's error about a pipeline names.
-[[nodiscard]] inline std::filesystem::path compiled_pipeline_source() {
-    return std::filesystem::path(FALCON_BUILD_DIRECTORY) / "pipeline" / "pipeline.cpp";
+// Where the program compiled last is kept, by whichever pipeline, for the disassembly script
+// (scripts/disassemble_last_pipeline.sh).
+[[nodiscard]] inline std::filesystem::path last_compiled_program() {
+    return std::filesystem::path(FALCON_BUILD_DIRECTORY) / "last_compiled_pipeline";
 }
 
 enum class BuildState : std::uint8_t { None, Running, Succeeded, Failed };
@@ -46,6 +40,9 @@ struct BuildOutcome {
     BuildState state = BuildState::None;
     std::string text;
     std::optional<BuildProblem> problem;
+    // The file the compiler was given, which its errors about the pipeline name; empty where
+    // nothing was compiled.
+    std::filesystem::path compiled_source;
 };
 
 // A program that was started, with all that it writes, its errors too, coming through one pipe.
@@ -101,6 +98,7 @@ struct StartedProgram {
 
 struct ProgramResult {
     bool has_succeeded = false;
+    int exit_code = -1;  // -1 for a program that couldn't be started or didn't exit by itself
     std::string output;  // what the program wrote, its errors too
 };
 
@@ -108,7 +106,7 @@ struct ProgramResult {
 [[nodiscard]] inline ProgramResult run_program(std::vector<std::string> arguments) {
     const StartedProgram program = start_program(std::move(arguments));
     if (!program.start_error.empty()) {
-        return {.has_succeeded = false, .output = program.start_error};
+        return {.has_succeeded = false, .exit_code = -1, .output = program.start_error};
     }
     ProgramResult result;
     constexpr std::size_t chunk_size = 4096;
@@ -125,56 +123,108 @@ struct ProgramResult {
     }
     close(program.output_end);
     int status = 0;
-    result.has_succeeded = waitpid(program.process_id, &status, 0) == program.process_id &&
-                           WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (waitpid(program.process_id, &status, 0) == program.process_id && WIFEXITED(status)) {
+        result.exit_code = WEXITSTATUS(status);
+    }
+    result.has_succeeded = result.exit_code == 0;
     return result;
+}
+
+// A new, empty folder for one compile, under the build's folder, or none if it can't be made.
+[[nodiscard]] inline std::optional<std::filesystem::path> new_compile_directory() {
+    const std::filesystem::path compiles_directory =
+        std::filesystem::path(FALCON_BUILD_DIRECTORY) / "pipeline_compiles";
+    std::error_code error;
+    std::filesystem::create_directories(compiles_directory, error);
+    std::string directory_template = (compiles_directory / "compile.XXXXXX").string();
+    if (mkdtemp(directory_template.data()) == nullptr) {
+        return std::nullopt;
+    }
+    return std::filesystem::path(directory_template);
+}
+
+// The compiler's arguments for this source and this program.
+[[nodiscard]] inline std::vector<std::string> pipeline_compile_arguments(
+    const std::filesystem::path& source, const std::filesystem::path& program) {
+    std::vector<std::string> arguments{PIPELINE_COMPILER};
+    arguments.insert(arguments.end(), PIPELINE_ARGUMENTS_BEFORE_SOURCE.begin(),
+                     PIPELINE_ARGUMENTS_BEFORE_SOURCE.end());
+    arguments.push_back(source.string());
+    arguments.insert(arguments.end(), PIPELINE_ARGUMENTS_AFTER_SOURCE.begin(),
+                     PIPELINE_ARGUMENTS_AFTER_SOURCE.end());
+    arguments.emplace_back("-o");
+    arguments.push_back(program.string());
+    return arguments;
 }
 
 // Compiles a pipeline.cpp into its pipeline's directory: the text as pipeline.cpp, its executable
 // as `pipeline`, and beside them the text that the executable was built from, which tells later
-// whether the executable is still the graph's.
+// whether the executable is still the graph's. The compiler works on a copy of the text, since
+// the pipeline's own pipeline.cpp is saved again whenever the graph changes meanwhile.
 [[nodiscard]] inline BuildOutcome compile_pipeline(
     const std::string& pipeline_text, const std::filesystem::path& pipeline_directory) {
-    const std::filesystem::path build_directory = FALCON_BUILD_DIRECTORY;
-    const std::filesystem::path compiled_source = compiled_pipeline_source();
     std::error_code error;
     std::filesystem::create_directories(pipeline_directory, error);
-    std::filesystem::create_directories(compiled_source.parent_path(), error);
-    if (!write_file(pipeline_directory / "pipeline.cpp", pipeline_text) ||
-        !write_file(compiled_source, pipeline_text)) {
+    const std::optional<std::filesystem::path> compile_directory = new_compile_directory();
+    if (!compile_directory.has_value()) {
         return {
             .state = BuildState::Failed,
-            .text =
-                std::format("pipeline.cpp couldn't be written into {} and {}",
-                            pipeline_directory.string(), compiled_source.parent_path().string()),
+            .text = std::format("No folder for the compile could be made in {}/pipeline_compiles",
+                                FALCON_BUILD_DIRECTORY),
             .problem = std::nullopt,
+            .compiled_source = {},
         };
     }
-    ProgramResult build =
-        run_program({"cmake", "--build", build_directory.string(), "--target", "falcon_pipeline"});
+    const std::filesystem::path source = *compile_directory / "pipeline.cpp";
+    const std::filesystem::path program = *compile_directory / "pipeline";
+    // Whatever way this ends, the compile's folder goes with it.
+    const auto outcome_after_cleanup = [&compile_directory](BuildOutcome outcome) {
+        std::error_code removal_error;
+        std::filesystem::remove_all(*compile_directory, removal_error);
+        return outcome;
+    };
+    if (!write_file(pipeline_directory / "pipeline.cpp", pipeline_text) ||
+        !write_file(source, pipeline_text)) {
+        return outcome_after_cleanup({
+            .state = BuildState::Failed,
+            .text = std::format("pipeline.cpp couldn't be written into {} and {}",
+                                pipeline_directory.string(), compile_directory->string()),
+            .problem = std::nullopt,
+            .compiled_source = {},
+        });
+    }
+    ProgramResult build = run_program(pipeline_compile_arguments(source, program));
     if (!build.has_succeeded) {
-        return {
+        return outcome_after_cleanup({
             .state = BuildState::Failed,
             .text = std::move(build.output),
             .problem = std::nullopt,
-        };
+            .compiled_source = source,
+        });
     }
-    std::filesystem::copy_file(build_directory / "falcon_pipeline", pipeline_directory / "pipeline",
+    std::filesystem::copy_file(program, pipeline_directory / "pipeline",
                                std::filesystem::copy_options::overwrite_existing, error);
     if (error || !write_file(pipeline_directory / ".last_compiled_pipeline.cpp", pipeline_text)) {
-        return {
+        return outcome_after_cleanup({
             .state = BuildState::Failed,
             .text = std::format("The pipeline was compiled, but its executable couldn't be put "
                                 "into {}: {}",
                                 pipeline_directory.string(), error.message()),
             .problem = std::nullopt,
-        };
+            .compiled_source = source,
+        });
     }
-    return {
+    // A rename replaces the last one whole, so that two compiles that end together leave one of
+    // their programs and never a mix. Nothing but the disassembly script reads it, so a failure
+    // to keep it fails no compile.
+    std::error_code keeping_error;
+    std::filesystem::rename(program, last_compiled_program(), keeping_error);
+    return outcome_after_cleanup({
         .state = BuildState::Succeeded,
         .text = std::move(build.output),
         .problem = std::nullopt,
-    };
+        .compiled_source = source,
+    });
 }
 
 // One compilation at a time, beside the thread that asks for it.
@@ -188,7 +238,12 @@ public:
             if (outcome_.state == BuildState::Running) {
                 return;
             }
-            outcome_ = {.state = BuildState::Running, .text = {}, .problem = std::nullopt};
+            outcome_ = {
+                .state = BuildState::Running,
+                .text = {},
+                .problem = std::nullopt,
+                .compiled_source = {},
+            };
         }
         thread_ = std::jthread(
             [this, text = std::move(pipeline_text), directory = std::move(pipeline_directory)] {
@@ -207,6 +262,7 @@ public:
                 .state = BuildState::Failed,
                 .text = std::format("{}\n{}", problem.title, problem.body),
                 .problem = std::move(problem),
+                .compiled_source = {},
             };
         }
     }

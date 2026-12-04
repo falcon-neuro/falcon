@@ -33,7 +33,7 @@ struct EventLogger {
         InputSlots<Inputs> inputs;
     };
 
-    explicit EventLogger(ProcessorName processor_name) : name(processor_name) {}
+    explicit EventLogger(ProcessorName processor_name) : name(processor_name, this) {}
 
     RegisteredName name;
 

@@ -23,7 +23,7 @@ struct Gain {
         SampleOutputBuffer<InputStreamInfo> output;
     };
 
-    explicit Gain(ProcessorName processor_name) : name(processor_name) {}
+    explicit Gain(ProcessorName processor_name) : name(processor_name, this) {}
 
     RegisteredName name;
 

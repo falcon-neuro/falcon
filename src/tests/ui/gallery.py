@@ -522,14 +522,14 @@ class Example(NamedTuple):
 
 def add_example_pipeline(designer):
     """The pipeline of the app's own picture (add_example_pipeline in pipeline_designer.cpp),
-    which the driver can't ask for, so it is built here: a generator on core 0, a detector, a
-    trigger and an output in a chain on core 1, and a recorder on core 2."""
+    which the driver can't ask for, so it is built here: a generator on core 0, a detector and a
+    trigger in a chain on core 1, an output on core 2 and a recorder on core 3."""
     example = Example(
         generator=designer.add_processor("SignalGenerator", core=0),
         detector=designer.add_processor("SpikeDetector", core=1),
         trigger=designer.add_processor("Trigger", core=1),
-        parallel_output=designer.add_processor("PCIeParallelOutput", core=1),
-        recorder=designer.add_processor("Recorder", core=2))
+        parallel_output=designer.add_processor("PCIeParallelOutput", core=2),
+        recorder=designer.add_processor("Recorder", core=3))
     designer.connect((example.generator, "output"), (example.detector, "input"))
     designer.connect((example.detector, "output"), (example.trigger, "input"))
     designer.connect((example.trigger, "output"), (example.parallel_output, "input"))
@@ -704,7 +704,7 @@ def processor_dragged_from_the_panel_over_an_empty_core(picture_path):
     with designer_of_the_example_pipeline() as (designer, _):
         # In the box's lower right corner: the dragged processor's name hangs under the mouse,
         # and at the box's middle it would lie over the words of the drop place.
-        designer.drag_over_core("panel/EventLogger", core=3, across=0.8, down=0.8)
+        designer.drag_over_core("panel/EventLogger", core=4, across=0.8, down=0.8)
         designer.picture(picture_path)
 
 

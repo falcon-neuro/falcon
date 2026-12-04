@@ -27,10 +27,10 @@ struct PCIeParallelOutputOptions {
 };
 
 /// Turns each event into a pulse on one pin of a PCIe parallel port card, e.g. to trigger a
-/// stimulator. It times the pulse itself, so it needs a core that never sleeps, and it needs
-/// permission to write to the card. Only one may drive a card.
+/// stimulator. It times the pulse itself, so it needs a core of its own, and it needs permission
+/// to write to the card. Only one may drive a card.
 template <std::derived_from<Event> EventType, int Capacity, PCIeParallelOutputOptions options>
-struct PCIeParallelOutput {
+struct PCIeParallelOutput : NeedsItsOwnCore {
     static_assert(options.pin >= 2 && options.pin <= 9,
                   "a parallel port's data lines are pins 2 to 9");
     static_assert(options.pulse_width_microseconds > 0, "the pulse width must be above 0");
@@ -42,7 +42,7 @@ struct PCIeParallelOutput {
     };
 
     explicit PCIeParallelOutput(ProcessorName processor_name)
-        : name(processor_name),
+        : name(processor_name, this),
           data_register_(find_card_data_register(processor_name)),
           control_register_(static_cast<unsigned short>(data_register_ + control_register_offset)) {
         log(name, "found the {} at I/O address {:#x}", card_name, data_register_);

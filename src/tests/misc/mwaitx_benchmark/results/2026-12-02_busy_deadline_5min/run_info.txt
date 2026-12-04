@@ -1,0 +1,6 @@
+TSC 4.292 GHz
+waiter core 2
+busy cores 8,9,10,11,12,13,14,15
+waits 100 to 300 us apart
+early margin 1000 ns
+modes switch every second: spin, mwaitx C0, mwaitx early

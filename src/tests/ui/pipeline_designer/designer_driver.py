@@ -88,10 +88,15 @@ class Designer:
     falcon/prototype_folder, which holds nothing at first. `is_started_as_by_a_user` names no
     pipeline to Falcon, which then starts as it does for a user: on the pipeline that was open
     when it was last closed with this home, or on its welcome screen where none was.
+
+    The home is new, so no `sudo` rule names it and the machine's setup is never done: its panel
+    would then stay open over the processors' options. So Falcon takes the setup as done, unless
+    `is_machine_set_up` is False.
     """
 
-    def __init__(self, home=None, is_started_as_by_a_user=False):
+    def __init__(self, home=None, is_started_as_by_a_user=False, is_machine_set_up=True):
         self._is_started_as_by_a_user = is_started_as_by_a_user
+        self._is_machine_set_up = is_machine_set_up
         self.home = Path(home) if home is not None else None
         self._is_home_its_own = home is None
         self._process = None
@@ -109,6 +114,9 @@ class Designer:
         environment.pop("FALCON_SCREENSHOT", None)
         environment.pop("FALCON_EXAMPLE_PIPELINE", None)
         environment.pop("FALCON_OPEN_PIPELINE", None)
+        environment.pop("FALCON_MACHINE_SET_UP", None)
+        if self._is_machine_set_up:
+            environment["FALCON_MACHINE_SET_UP"] = "1"
         if not self._is_started_as_by_a_user:
             environment["FALCON_OPEN_PIPELINE"] = str(self.home / "falcon" / "prototype_folder")
         self._process = subprocess.Popen(

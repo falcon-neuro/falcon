@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.27)
 # Falcon's version, set by hand before a release: the release's date as year, month and day. The
 # release's tag is this with a v in front.
 project(falcon VERSION 26.11.21 LANGUAGES C CXX)
@@ -235,9 +235,11 @@ add_dependencies(pipeline_file_test falcon_all_processors)
 # some of the UI's files, and not find them.
 set_target_properties(pipeline_file_test PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
 
-# The pipeline that the app's Compile button builds (see src/ui/pipeline_designer/pipeline_build.cpp).
-# The app copies a pipeline's pipeline.cpp to this one place and builds this target, so the build
-# never configures itself again for another pipeline. It isn't built with the rest.
+# How the app's Compile button builds a pipeline (see src/ui/pipeline_designer/pipeline_build.cpp).
+# The app runs this target's compile and link command itself, on each pipeline in a folder of its
+# own, so that compiles run at once; the target is never built. CMake's file API describes it with
+# every extension's flags resolved, and write_pipeline_commands.py writes the command from that
+# description into a file that the app is compiled with.
 set(FALCON_PIPELINE_SOURCE "${CMAKE_BINARY_DIR}/pipeline/pipeline.cpp")
 set_source_files_properties(${FALCON_PIPELINE_SOURCE} PROPERTIES GENERATED TRUE)
 add_executable(falcon_pipeline EXCLUDE_FROM_ALL ${FALCON_PIPELINE_SOURCE})
@@ -249,6 +251,22 @@ target_link_options(falcon_pipeline PRIVATE $<TARGET_PROPERTY:falcon,LINK_OPTION
 target_include_directories(falcon_pipeline PRIVATE src)
 target_link_libraries(falcon_pipeline PRIVATE pthread rt uring ${FALCON_EXTENSION_TARGETS})
 set_target_properties(falcon_pipeline PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
+# Asked from here, not through query files written during the configuration: CMake reads those
+# before the configuration starts, so a new build folder would get no reply on its first one.
+cmake_file_api(QUERY API_VERSION 1 CODEMODEL 2 TOOLCHAINS 1)
+set(FALCON_PIPELINE_COMMANDS_FILE "${CMAKE_BINARY_DIR}/generated/pipeline_commands.cpp")
+# Run on every build, since the file API's reply changes name with each configuration; the script
+# rewrites its file only when the command changes.
+add_custom_target(falcon_pipeline_commands
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/src/ui/pipeline_designer/write_pipeline_commands.py
+            --reply ${CMAKE_BINARY_DIR}/.cmake/api/v1/reply
+            --target falcon_pipeline
+            --output ${FALCON_PIPELINE_COMMANDS_FILE}
+    BYPRODUCTS ${FALCON_PIPELINE_COMMANDS_FILE}
+    VERBATIM
+    COMMENT "Writing the command that compiles a pipeline into ${FALCON_PIPELINE_COMMANDS_FILE}"
+)
+add_dependencies(falcon falcon_pipeline_commands)
 
 # Any one pipeline file built without the app, for the editor's launch configurations
 # (scripts/build_pipeline_file.sh). The source is one line that includes that file, so that the

@@ -105,7 +105,7 @@ struct Recorder {
         InputSlots<Inputs> inputs;
     };
 
-    explicit Recorder(ProcessorName processor_name) : name(processor_name) {
+    explicit Recorder(ProcessorName processor_name) : name(processor_name, this) {
         for (std::size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
             const RecorderSlotFormat& format = slot_formats[slot_index];
             slots_[slot_index].staged_records.resize(format.chunk_records * format.record_bytes);

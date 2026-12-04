@@ -4,7 +4,6 @@
 #include <array>
 #include <bit>
 #include <cfloat>
-#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -14,13 +13,11 @@
 #include <format>
 #include <functional>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -32,6 +29,7 @@
 #include "../common/instrument.cpp"
 #include "../common/remembered_values.cpp"
 #include "../common/shadow.cpp"
+#include "../machine_setup/machine_setup.cpp"
 #include "../ui_driver/ui_driver_targets.cpp"
 #include "all_processors.cpp"
 #include "build_problems.cpp"
@@ -65,9 +63,10 @@ public:
     };
 
     // `remembered` holds what the app keeps between two sessions, the sizes of this designer's
-    // panels among it, and must outlive the designer.
-    PipelineDesigner(OpenedPipeline pipeline, RememberedValues& remembered)
-        : remembered_(&remembered) {
+    // panels among it, and must outlive the designer, as must `machine_setup`.
+    PipelineDesigner(OpenedPipeline pipeline, RememberedValues& remembered,
+                     MachineSetup& machine_setup)
+        : remembered_(&remembered), machine_setup_(&machine_setup) {
         right_panel_width_ = remembered.number_or(right_panel_width_name, right_panel_width_);
         log_panel_height_ = remembered.number_or(log_panel_height_name, log_panel_height_);
         graph_ = std::move(pipeline.graph);
@@ -80,7 +79,8 @@ public:
         }
     }
 
-    explicit PipelineDesigner(ExamplePipeline example) {
+    PipelineDesigner(ExamplePipeline example, MachineSetup& machine_setup)
+        : machine_setup_(&machine_setup) {
         add_example_pipeline(example.is_one_selected);
     }
 
@@ -103,7 +103,7 @@ public:
         // succeeds.
         if (build_outcome.state != last_build_state_) {
             problems_ = problems_of_outcome(build_outcome);
-            name_processors_of(problems_, compiled_pipeline_source(),
+            name_processors_of(problems_, build_outcome.compiled_source,
                                compiled_processors_of_lines_);
             if (build_outcome.state == BuildState::Failed) {
                 open_problems_panel();
@@ -135,16 +135,17 @@ public:
             std::as_const(graph_).find_processor(*selected_processor_) == nullptr) {
             selected_processor_.reset();
         }
-        // The right side holds a processor's options or the problems, never both: a processor
-        // that is selected takes the place of the problems.
+        // The right side holds one panel at a time: a processor that is selected takes the place
+        // of the problems, and the machine's setup, while a task of it is left, takes every
+        // other's (see shown_right_panel()).
         if (selected_processor_ != last_selected_processor_) {
             if (selected_processor_.has_value()) {
                 is_problems_panel_open_ = false;
             }
             last_selected_processor_ = selected_processor_;
         }
-        const bool is_right_panel_shown =
-            is_problems_panel_open_ || selected_processor_.has_value();
+        const RightPanel right_panel = shown_right_panel();
+        const bool is_right_panel_shown = right_panel != RightPanel::None;
         // The panel keeps the cores' area a width worth working in, also in a window made narrow.
         right_panel_width_ =
             std::clamp(right_panel_width_, narrowest_right_panel,
@@ -206,25 +207,30 @@ public:
             ImGui::SameLine(0.0f, 0.0f);
             render_right_panel_edge(space.y);
             ImGui::SameLine(0.0f, 0.0f);
-            const bool is_showing_problems = is_problems_panel_open_;
             ImGui::PushStyleColor(ImGuiCol_ChildBg, SIDE_PANEL_COLOUR);
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(side_panel_gutter, padding));
             // ImGui's flags are signed ints by its API
             // NOLINTNEXTLINE(bugprone-signed-bitwise)
-            ImGui::BeginChild(is_showing_problems ? "ProblemsPanel" : "OptionsPanel",
-                              ImVec2(right_panel_width_, space.y),
+            ImGui::BeginChild(child_name_of(right_panel), ImVec2(right_panel_width_, space.y),
                               ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
             ImGui::PopStyleVar();
             ImGui::PopStyleColor();
             draw_edges_of_side_panel(SIDE_PANEL_COLOUR, WindowSide::Left, row_gap);
-            if (is_showing_problems) {
-                render_problems_panel(build_outcome);
-            } else {
-                render_options_panel();
+            switch (right_panel) {
+                case RightPanel::Problems:
+                    render_problems_panel(build_outcome);
+                    break;
+                case RightPanel::MachineSetup:
+                    render_machine_setup_panel();
+                    break;
+                case RightPanel::Options:
+                    render_options_panel();
+                    break;
+                case RightPanel::None:
+                    break;
             }
             ImGui::EndChild();
-            name_last_item_for_ui_driver(
-                {is_showing_problems ? "problems_panel" : "options_panel"});
+            name_last_item_for_ui_driver({ui_driver_name_of(right_panel)});
         }
         if (is_log_panel_open_) {
             render_log_panel_edge(whole_space.x);
@@ -374,6 +380,7 @@ private:
     CpuCores cpu_cores_;
     // What the app keeps between two sessions; null for the example pipeline of a picture.
     RememberedValues* remembered_ = nullptr;
+    MachineSetup* machine_setup_ = nullptr;  // never null
     // The width of the panel at the right, which the user changes by dragging its left edge.
     float right_panel_width_ = 360.0f;
     PipelineBuild build_;
@@ -493,23 +500,26 @@ private:
         if (!ui_driver_targets().is_on()) {
             return;
         }
-        ui_driver_targets().set_state(
-            designer_state_as_json(graph_, {
-                                               .selected_processor = selected_processor_,
-                                               .picked_output = picked_output(),
-                                               .picked_input = picked_input(),
-                                               .shown_core_numbers = shown_core_numbers(),
-                                               .offered_core_numbers = cpu_cores_.offered(),
-                                               .build_state = build_state_name(build_outcome.state),
-                                               .build_text = build_outcome.text,
-                                               .problems = problems_,
-                                               .is_problems_panel_open = is_problems_panel_open_,
-                                               .is_raw_output_shown = is_raw_output_shown_,
-                                               .keeping_note = keeping_note_,
-                                               .run_state = run_state_name(pipeline_state.run),
-                                               .bar_text = bar_state_of(pipeline_state).text,
-                                               .run_lines = &run_lines_,
-                                           }));
+        ui_driver_targets().set_state(designer_state_as_json(
+            graph_,
+            {
+                .selected_processor = selected_processor_,
+                .picked_output = picked_output(),
+                .picked_input = picked_input(),
+                .shown_core_numbers = shown_core_numbers(),
+                .offered_core_numbers = cpu_cores_.offered(),
+                .build_state = build_state_name(build_outcome.state),
+                .build_text = build_outcome.text,
+                .problems = problems_,
+                .is_problems_panel_open = is_problems_panel_open_,
+                .is_raw_output_shown = is_raw_output_shown_,
+                .is_machine_setup_panel_open = shown_right_panel() == RightPanel::MachineSetup,
+                .full_machine_access = setup_task_state_name(machine_setup_->full_machine_access()),
+                .keeping_note = keeping_note_,
+                .run_state = run_state_name(pipeline_state.run),
+                .bar_text = bar_state_of(pipeline_state).text,
+                .run_lines = &run_lines_,
+            }));
     }
 
     // Whether the executable was built from the graph as it stands.
@@ -537,7 +547,8 @@ private:
         if (directory_.has_value()) {
             run_lines_.clear();
             is_log_panel_open_ = true;
-            run_.start(*directory_ / "pipeline");
+            run_.start(*directory_ / "pipeline",
+                       machine_setup_->has_sudo_rule() ? RunPrivilege::Root : RunPrivilege::User);
         }
     }
 
@@ -601,6 +612,7 @@ private:
                 .found_at = {},
                 .required_from = {},
                 .processor_name = {},
+                .core_number = std::nullopt,
             });
             return;
         }
@@ -614,6 +626,7 @@ private:
                 .found_at = {},
                 .required_from = {},
                 .processor_name = std::move(problem.processor_name),
+                .core_number = problem.core_number,
             });
             return;
         }
@@ -655,7 +668,7 @@ private:
         const std::string start_label = std::format("{} Run", icon("play-fill"));
         const std::string stop_label = std::format("{} Stop", icon("stop-fill"));
         const std::string& run_label = is_running ? stop_label : start_label;
-        const std::string compile_label = std::format("{} Compile", icon("hammer-fill"));
+        const std::string compile_label = std::format("{} Compile", icon("settings-3-fill"));
         const BarState bar_state = bar_state_of(state);
         const ImGuiStyle& style = ImGui::GetStyle();
         const float frame_padding = 2.0f * style.FramePadding.x;
@@ -676,8 +689,9 @@ private:
         render_state_lamp(bar_state);
         name_last_item_for_ui_driver({"top_bar", "state_lamp"});
         ImGui::SameLine();
-        // A compilation would replace the executable under the run that uses it.
-        ImGui::BeginDisabled(is_compiling || is_running);
+        // A compilation would replace the executable under the run that uses it, and one of the
+        // graph the executable was built from would build it again for nothing.
+        ImGui::BeginDisabled(is_compiling || is_running || state.is_compiled_current);
         const bool is_compile_asked_for = instrument_key(compile_label.c_str());
         ImGui::EndDisabled();
         name_last_item_for_ui_driver({"top_bar", "compile"});
@@ -821,6 +835,12 @@ private:
         return std::ranges::contains(problems_, processor.name, &BuildProblem::processor_name);
     }
 
+    // Whether a problem of the list is about this core, which then shows it on its box.
+    [[nodiscard]] bool has_problem(int core_number) const {
+        return std::ranges::contains(problems_, std::optional<int>(core_number),
+                                     &BuildProblem::core_number);
+    }
+
     // The border of a block whose processor has a problem: it goes from the border's own colour
     // to red and back, again and again.
     [[nodiscard]] static ImVec4 problem_border_colour() {
@@ -927,12 +947,166 @@ private:
         name_last_item_for_ui_driver({"log_panel"});
     }
 
+    enum class RightPanel : std::uint8_t {
+        None,
+        Options,
+        Problems,
+        MachineSetup,
+    };
+
+    // The machine's setup is a must: its panel shows while a task of it is left, and only then.
+    [[nodiscard]] RightPanel shown_right_panel() const {
+        if (machine_setup_->has_task_left()) {
+            return RightPanel::MachineSetup;
+        }
+        if (is_problems_panel_open_) {
+            return RightPanel::Problems;
+        }
+        if (selected_processor_.has_value()) {
+            return RightPanel::Options;
+        }
+        return RightPanel::None;
+    }
+
+    // ImGui's name for the panel's child window, which keeps its scrolling apart from the others'.
+    [[nodiscard]] static const char* child_name_of(RightPanel panel) {
+        switch (panel) {
+            case RightPanel::Problems:
+                return "ProblemsPanel";
+            case RightPanel::MachineSetup:
+                return "MachineSetupPanel";
+            case RightPanel::Options:
+            case RightPanel::None:
+                break;
+        }
+        return "OptionsPanel";
+    }
+
+    [[nodiscard]] static const char* ui_driver_name_of(RightPanel panel) {
+        switch (panel) {
+            case RightPanel::Problems:
+                return "problems_panel";
+            case RightPanel::MachineSetup:
+                return "machine_setup_panel";
+            case RightPanel::Options:
+            case RightPanel::None:
+                break;
+        }
+        return "options_panel";
+    }
+
     // Opens the Problems panel in the place of a processor's options, with its list.
     void open_problems_panel() {
         is_problems_panel_open_ = true;
         is_raw_output_shown_ = false;
         selected_processor_.reset();
         last_selected_processor_.reset();
+    }
+
+    // The Machine setup panel, at the right in the place of a processor's options, with no way to
+    // close it: each task of the machine's setup that Falcon does, and whether it is done.
+    void render_machine_setup_panel() {
+        push_bold_font();
+        ImGui::TextUnformatted("Machine setup");
+        ImGui::PopFont();
+        ImGui::Separator();
+        ImGui::Spacing();
+        const std::string grant_problem = machine_setup_->grant_problem();
+        const bool is_allow_clicked = render_setup_task({
+            .ui_driver_name = "full_machine_access",
+            .title = "Full machine access",
+            .purpose = "Lets pipelines use hardware and realtime features. Asks for your "
+                       "password once.",
+            .problem = grant_problem.c_str(),
+            .state = machine_setup_->full_machine_access(),
+            .is_busy = machine_setup_->is_granting(),
+        });
+        if (is_allow_clicked) {
+            machine_setup_->grant_full_machine_access();
+        }
+    }
+
+    struct SetupTaskRow {
+        const char* ui_driver_name = "";
+        const char* title = "";
+        const char* purpose = "";
+        const char* problem = "";  // why the last try to do it failed, or empty
+        SetupTaskState state = SetupTaskState::Checking;
+        bool is_busy = false;  // being done, so its key can't be clicked again
+    };
+
+    // One task of the machine's setup, in a box of its own: its name, with at its right a ✓ once
+    // it is done or the key that does it, under them what it is for, and why the last try to do it
+    // failed. Returns whether the key was clicked.
+    static bool render_setup_task(const SetupTaskRow& task) {
+        ImGui::PushID(task.ui_driver_name);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, block_colour);
+        ImGui::PushStyleColor(ImGuiCol_Border, block_border_colour);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, block_rounding);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+        // ImGui's flags are signed ints by its API
+        // NOLINTBEGIN(bugprone-signed-bitwise)
+        const ImGuiChildFlags box_flags = ImGuiChildFlags_Borders |
+                                          ImGuiChildFlags_AlwaysUseWindowPadding |
+                                          ImGuiChildFlags_AutoResizeY;
+        // NOLINTEND(bugprone-signed-bitwise)
+        begin_shadow_under_next_child();
+        ImGui::BeginChild("SetupTask", ImVec2(0.0f, 0.0f), box_flags);
+        push_bold_font();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(task.title);
+        ImGui::PopFont();
+        ImGui::SameLine();
+        const bool is_key_clicked = render_setup_task_state(task);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(task.purpose);
+        if (std::string_view(task.problem).empty()) {
+            ImGui::PopTextWrapPos();
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Text, failed_state_colour);
+            ImGui::TextUnformatted(task.problem);
+            ImGui::PopStyleColor();
+            ImGui::PopTextWrapPos();
+            name_last_item_for_ui_driver({"machine_setup_panel", task.ui_driver_name, "problem"});
+        }
+        ImGui::EndChild();
+        end_shadow_under_last_child(block_rounding);
+        name_last_item_for_ui_driver({"machine_setup_panel", task.ui_driver_name});
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor(2);
+        ImGui::Spacing();
+        ImGui::PopID();
+        return is_key_clicked;
+    }
+
+    // At the right of a task's name: nothing while it is checked, a ✓ once it is done, and else
+    // the key that does it. Returns whether that key was clicked.
+    static bool render_setup_task_state(const SetupTaskRow& task) {
+        switch (task.state) {
+            case SetupTaskState::Checking:
+                ImGui::NewLine();
+                return false;
+            case SetupTaskState::Done: {
+                const char* const done_mark = icon("check-line");
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
+                                     ImGui::CalcTextSize(done_mark).x);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(ready_state_colour, "%s", done_mark);
+                name_last_item_for_ui_driver({"machine_setup_panel", task.ui_driver_name, "done"});
+                return false;
+            }
+            case SetupTaskState::NotDone:
+                break;
+        }
+        constexpr const char* key_label = "Allow";
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
+                             ImGui::CalcTextSize(key_label).x -
+                             (2.0f * ImGui::GetStyle().FramePadding.x));
+        ImGui::BeginDisabled(task.is_busy);
+        const bool is_clicked = instrument_key(key_label);
+        ImGui::EndDisabled();
+        name_last_item_for_ui_driver({"machine_setup_panel", task.ui_driver_name, "allow"});
+        return is_clicked;
     }
 
     // A warning with the number of problems, always in the bar: a click opens the Problems
@@ -1037,7 +1211,8 @@ private:
         ImGui::PopID();
     }
 
-    // A generator on one core, a chain that fans out on a second, and a recorder on a third.
+    // A generator on one core, a chain on a second that fans out to an output on a third and a
+    // recorder on a fourth.
     void add_example_pipeline(bool is_one_selected) {
         const auto add = [this](std::string_view type_name,
                                 int core_number) -> std::optional<ProcessorId> {
@@ -1054,8 +1229,8 @@ private:
         const std::optional<ProcessorId> generator = add("SignalGenerator", 0);
         const std::optional<ProcessorId> detector = add("SpikeDetector", 1);
         const std::optional<ProcessorId> trigger = add("Trigger", 1);
-        const std::optional<ProcessorId> parallel_output = add("PCIeParallelOutput", 1);
-        const std::optional<ProcessorId> recorder = add("Recorder", 2);
+        const std::optional<ProcessorId> parallel_output = add("PCIeParallelOutput", 2);
+        const std::optional<ProcessorId> recorder = add("Recorder", 3);
         if (!generator || !detector || !trigger || !parallel_output || !recorder) {
             return;
         }
@@ -1215,19 +1390,29 @@ private:
     }
 
     // A core's box is as wide as its rows of processors and the lanes of its hops need, at least
-    // one block wide, and as tall as what it holds.
+    // one block wide and as wide as its title line, and as tall as what it holds.
     void render_core(int core_number) {
         const bool is_isolated = cpu_cores_.is_isolated(core_number);
         const CoreLayout layout = layout_of_core(graph_, core_number);
         const float arriving_lanes_width = width_of_hop_lanes(room_of_arriving_lanes(core_number));
-        const float box_width = (std::max(1.0f, layout.width_in_blocks) * (block_width + padding)) +
-                                padding + arriving_lanes_width +
-                                width_of_hop_lanes(room_of_leaving_lanes(core_number));
+        const float leaving_lanes_width = width_of_hop_lanes(room_of_leaving_lanes(core_number));
+        const float box_width =
+            std::max((std::max(1.0f, layout.width_in_blocks) * (block_width + padding)) + padding +
+                         arriving_lanes_width + leaving_lanes_width,
+                     arriving_lanes_width + width_of_core_title_line(core_number, is_isolated) +
+                         (2.0f * ImGui::GetStyle().WindowPadding.x) + leaving_lanes_width);
 
         ImGui::PushID(core_number);
         ImGui::PushStyleColor(ImGuiCol_ChildBg,
                               is_isolated ? core_colour : not_isolated_core_colour);
         ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, core_rounding);
+        const bool has_core_problem =
+            has_problem(core_number) || core_sharing_refusal(core_number).has_value();
+        if (has_core_problem) {
+            constexpr float marked_border_thickness = 2.0f;
+            ImGui::PushStyleColor(ImGuiCol_Border, problem_border_colour());
+            ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, marked_border_thickness);
+        }
         // A box whose height isn't reckoned sizes itself, by what it held a frame before.
         const std::optional<float> box_height = height_of_core_box(layout);
         // ImGui's flags are signed ints by its API
@@ -1253,7 +1438,7 @@ private:
         if (!is_isolated) {
             ImGui::SameLine();
             ImGui::PushStyleColor(ImGuiCol_Text, warning_colour);
-            ImGui::TextUnformatted("not isolated");
+            ImGui::TextUnformatted(not_isolated_line);
             ImGui::PopStyleColor();
             render_info_icon(
                 "The operating system also runs on this core. It can pause a processor here at "
@@ -1261,11 +1446,16 @@ private:
                 "Everything that must be fast belongs on an isolated core. Slow work, like a "
                 "recorder, is fine here.");
         }
+        render_core_sharing_line(core_number);
         ImGui::Spacing();
         ImGui::Spacing();
         const std::optional<ProcessorId> next_processor_at_drop =
             render_rows(layout, core_under_drag_ == core_number);
         ImGui::EndChild();
+        if (has_core_problem) {
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor();
+        }
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
         core_rectangles_.push_back({
@@ -1277,6 +1467,47 @@ private:
         accept_dropped_processor(
             {.core_number = core_number, .next_processor = next_processor_at_drop});
         ImGui::PopID();
+    }
+
+    // Shown beside the core's title at once, not only when Compile refuses the pipeline.
+    [[nodiscard]] std::optional<PipelineProblem> core_sharing_refusal(int core_number) const {
+        const auto core = std::ranges::find(graph_.cores, core_number, &GraphCore::number);
+        if (core == graph_.cores.end()) {
+            return std::nullopt;
+        }
+        return refusal_of_core_sharing(graph_, *core);
+    }
+
+    static constexpr const char* not_isolated_line = "not isolated";
+
+    // How wide a core's title line is, with what follows the title on it, so that its box is
+    // never narrower and cuts none of it off.
+    [[nodiscard]] float width_of_core_title_line(int core_number, bool is_isolated) const {
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float info_icon_width = gap + ImGui::CalcTextSize(icon("information-line")).x;
+        push_bold_font();
+        float width = ImGui::CalcTextSize(std::format("Core {}", core_number).c_str()).x;
+        ImGui::PopFont();
+        if (!is_isolated) {
+            width += gap + ImGui::CalcTextSize(not_isolated_line).x + info_icon_width;
+        }
+        if (const std::optional<PipelineProblem> refusal = core_sharing_refusal(core_number)) {
+            width += gap + ImGui::CalcTextSize(refusal->title.c_str()).x + info_icon_width;
+        }
+        return width;
+    }
+
+    void render_core_sharing_line(int core_number) {
+        const std::optional<PipelineProblem> refusal = core_sharing_refusal(core_number);
+        if (!refusal.has_value()) {
+            return;
+        }
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, warning_colour);
+        ImGui::TextUnformatted(refusal->title.c_str());
+        ImGui::PopStyleColor();
+        name_last_item_for_ui_driver({"core", std::to_string(core_number), "sharing_warning"});
+        render_info_icon(refusal->body.c_str());
     }
 
     // The height of a core's box that holds processors, reckoned for the reason given at
@@ -2093,24 +2324,25 @@ private:
             std::is_floating_point_v<Number> ? "0123456789.-" : "0123456789-";
 
         ImGui::BeginGroup();
-        std::string typed = value;
+        // Plain digits even for a value written another way, e.g. 5e+05 in a pipeline saved before.
+        std::string typed = plain_number_text(number);
         ImGui::SetNextItemWidth(std::max(1.0f, field_width));
         if (render_filtered_field("##value", typed, allowed_characters)) {
             if (const std::optional<Number> typed_number = number_written_as<Number>(typed)) {
-                value = std::format("{}", *typed_number);
+                value = plain_number_text(*typed_number);
             }
         }
         ImGui::SameLine(0.0f, gap);
         const bool is_minus_clicked = instrument_key("-", ImVec2(button_size, button_size));
         name_last_item_for_ui_driver({name.panel_part, name.box, "minus"});
         if (is_minus_clicked && number > std::numeric_limits<Number>::lowest()) {
-            value = std::format("{}", number - Number{1});
+            value = plain_number_text(number - Number{1});
         }
         ImGui::SameLine(0.0f, gap);
         const bool is_plus_clicked = instrument_key("+", ImVec2(button_size, button_size));
         name_last_item_for_ui_driver({name.panel_part, name.box, "plus"});
         if (is_plus_clicked && number < std::numeric_limits<Number>::max()) {
-            value = std::format("{}", number + Number{1});
+            value = plain_number_text(number + Number{1});
         }
         ImGui::EndGroup();
     }

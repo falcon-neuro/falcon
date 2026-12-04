@@ -41,27 +41,6 @@ inline constexpr const char* PROCESSOR_TYPE_PAYLOAD = "falcon_processor_type";
                        port.is_optional ? ", optional" : "");
 }
 
-// The three kinds of processor, by their connections, in the order the panel lists them.
-enum class ProcessorKind : std::uint8_t { Input, Operator, Output };
-
-// An input processor has only outputs, an output processor only inputs, and an operator both. A
-// processor without connections counts as an operator, so that the panel lists it all the same.
-[[nodiscard]] inline ProcessorKind processor_kind(const ProcessorDescription& processor) {
-    const bool has_input = std::ranges::any_of(processor.ports, [](const PortDescription& port) {
-        return port.direction == PortDirection::Input;
-    });
-    const bool has_output = std::ranges::any_of(processor.ports, [](const PortDescription& port) {
-        return port.direction == PortDirection::Output;
-    });
-    if (has_output && !has_input) {
-        return ProcessorKind::Input;
-    }
-    if (has_input && !has_output) {
-        return ProcessorKind::Output;
-    }
-    return ProcessorKind::Operator;
-}
-
 // Lists every processor Falcon was built with, grouped by kind, each with what its own source says
 // of it: its description, its options and its connections, which a click on its row shows and
 // hides. The info icon beside an option or a connection shows its description. A processor is

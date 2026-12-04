@@ -25,7 +25,7 @@ struct Trigger {
         EventOutputBuffer<TriggerEvent, 1> output;
     };
 
-    explicit Trigger(ProcessorName processor_name) : name(processor_name) {}
+    explicit Trigger(ProcessorName processor_name) : name(processor_name, this) {}
 
     RegisteredName name;
 

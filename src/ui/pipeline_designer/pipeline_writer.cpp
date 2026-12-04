@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "core/own_core.cpp"
 #include "core_layout.cpp"
 #include "pipeline_graph.cpp"
 #include "processor_list.cpp"
@@ -23,6 +24,8 @@ struct PipelineProblem {
     std::string title;
     std::string body;
     std::string processor_name;
+    // The core it is about, for a problem of a whole core, which the designer then marks.
+    std::optional<int> core_number;
 };
 
 // A problem's body with its processor's name in front, which is how the body reads as a
@@ -483,6 +486,7 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
         .body =
             std::format("no buffer is known for an output of type {}", resolved_output_type_text),
         .processor_name = {},
+        .core_number = std::nullopt,
     });
 }
 
@@ -518,6 +522,7 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
                                     "and as {}",
                                     argument->parameter_name, *argument->text, given),
                 .processor_name = processor.name,
+                .core_number = std::nullopt,
             };
         }
         argument->text = given;
@@ -543,6 +548,7 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
             .title = "A connection has no start",
             .body = "a connection starts at an output the graph doesn't hold",
             .processor_name = {},
+            .core_number = std::nullopt,
         });
     }
     const bool is_for_compiling = search.purpose == WritingFor::Compiling;
@@ -554,6 +560,7 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
             .title = "Processors feed each other in a circle",
             .body = "its type follows from processors that feed each other in a circle",
             .processor_name = processor->name,
+            .core_number = std::nullopt,
         });
     }
     const TemplateArguments arguments =
@@ -570,6 +577,7 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
                                     "output {} needs",
                                     argument.parameter_name, port->name),
                 .processor_name = processor->name,
+                .core_number = std::nullopt,
             });
         }
     }
@@ -619,6 +627,7 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
                 .body = std::format("the type of a {} takes no list of slots for its port {}",
                                     processor.type->name, port.name),
                 .processor_name = processor.name,
+                .core_number = std::nullopt,
             };
         }
         const WrittenText slots = slots_text_of(graph, processor, port, search);
@@ -686,6 +695,7 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
                 .body = std::format("nothing connected to it gives its type's {}",
                                     argument.parameter_name),
                 .processor_name = processor.name,
+                .core_number = std::nullopt,
             });
         }
         text += argument_index == 0 ? "<" : ", ";
@@ -892,6 +902,7 @@ struct RingPlace {
                 .body = std::format("core {}: no order of its processors' calls was found",
                                     core.number),
                 .processor_name = {},
+                .core_number = std::nullopt,
             });
         }
         is_called.at(*next_place) = true;
@@ -1048,6 +1059,7 @@ struct RingPlace {
                 .body =
                     std::format("core {} lists a processor the graph doesn't hold", core.number),
                 .processor_name = {},
+                .core_number = std::nullopt,
             });
         }
         const TemplateArguments arguments = template_arguments_of(
@@ -1124,6 +1136,7 @@ struct RingPlace {
                 "its first and last channel must be whole numbers, the first 0 or more and the "
                 "last not before the first, and its sampling rate a number above 0",
             .processor_name = processor.name,
+            .core_number = std::nullopt,
         };
     }
     const std::string stream_name = stream_name_of(processor.name);
@@ -1135,6 +1148,7 @@ struct RingPlace {
                 .body = std::format("{} and {}: the streams they start would both be named {}",
                                     processor.name, other.name, stream_name),
                 .processor_name = processor.name,
+                .core_number = std::nullopt,
             };
         }
     }
@@ -1158,6 +1172,7 @@ struct RingPlace {
                                     "connections, as {} of a {} is",
                                     port.name, processor.type->name),
                 .processor_name = processor.name,
+                .core_number = std::nullopt,
             };
         }
     }
@@ -1191,6 +1206,7 @@ struct RingPlace {
                                         "with a digit",
                                         output.place, output.name),
                     .processor_name = processor.name,
+                    .core_number = std::nullopt,
                 };
             }
             const auto same_name =
@@ -1201,6 +1217,7 @@ struct RingPlace {
                     .body = std::format("{} and {} are both named {}", same_name->place,
                                         output.place, output.name),
                     .processor_name = processor.name,
+                    .core_number = std::nullopt,
                 };
             }
             named_outputs.push_back(std::move(output));
@@ -1228,6 +1245,7 @@ struct RingPlace {
                 .body = std::format("its option {} must be a list in braces, and is `{}`",
                                     option.name, value),
                 .processor_name = processor.name,
+                .core_number = std::nullopt,
             };
         }
     }
@@ -1236,6 +1254,7 @@ struct RingPlace {
             .title = "Two options are lists",
             .body = "the writer doesn't write a processor with two options that are lists",
             .processor_name = processor.name,
+            .core_number = std::nullopt,
         };
     }
     const std::string_view options_type = options_type_of(*processor.type);
@@ -1246,6 +1265,7 @@ struct RingPlace {
                                 "are written with it",
                                 processor.type->name),
             .processor_name = processor.name,
+            .core_number = std::nullopt,
         };
     }
     return std::nullopt;
@@ -1259,6 +1279,7 @@ struct RingPlace {
             .title = "A processor has no kind",
             .body = "the graph doesn't say what kind of processor it is",
             .processor_name = processor.name,
+            .core_number = std::nullopt,
         };
     }
     if (!is_identifier(processor.name)) {
@@ -1268,6 +1289,7 @@ struct RingPlace {
                                 "and _ only, and doesn't start with a digit",
                                 processor.name),
             .processor_name = processor.name,
+            .core_number = std::nullopt,
         };
     }
     const auto same_name_count =
@@ -1277,6 +1299,7 @@ struct RingPlace {
             .title = "Two processors have one name",
             .body = std::format("{} processors have this name", same_name_count),
             .processor_name = processor.name,
+            .core_number = std::nullopt,
         };
     }
     if (processor.option_values.size() != processor.type->options.size()) {
@@ -1285,6 +1308,7 @@ struct RingPlace {
             .body = std::format("it holds {} option values, and its type has {} options",
                                 processor.option_values.size(), processor.type->options.size()),
             .processor_name = processor.name,
+            .core_number = std::nullopt,
         };
     }
     if (std::optional<PipelineProblem> refusal = refusal_of_stream(graph, processor)) {
@@ -1310,6 +1334,7 @@ struct RingPlace {
             .title = "A connection has a missing end",
             .body = "a connection has an end that the graph doesn't hold",
             .processor_name = {},
+            .core_number = std::nullopt,
         };
     }
     const std::string ends = std::format("{}.{} to {}.{}", writer->name, output_port->name,
@@ -1319,6 +1344,7 @@ struct RingPlace {
             .title = "State values can't be compiled yet",
             .body = std::format("{}: the writer doesn't write a connection of a state value", ends),
             .processor_name = reader->name,
+            .core_number = std::nullopt,
         };
     }
     return std::nullopt;
@@ -1347,10 +1373,28 @@ struct RingPlace {
                                 "connected",
                                 is_output ? "output" : "input", port.name, processor.type->name),
                 .processor_name = processor.name,
+                .core_number = std::nullopt,
             };
         }
     }
     return std::nullopt;
+}
+
+// Why a core can't run its processors together, or none if it can.
+[[nodiscard]] inline std::optional<PipelineProblem> refusal_of_core_sharing(
+    const PipelineGraph& graph, const GraphCore& core) {
+    const GraphProcessor* const processor = processor_without_its_own_core(graph, core);
+    if (processor == nullptr) {
+        return std::nullopt;
+    }
+    return PipelineProblem{
+        .title = own_core_title(processor->name),
+        .body = own_core_body(processor->name, core.number),
+        // A problem of the core: the panel would put the processor's name in front of words that
+        // already name it.
+        .processor_name = {},
+        .core_number = core.number,
+    };
 }
 
 // Why a graph can't be written, or none if it can. One that isn't finished is refused only when
@@ -1363,6 +1407,7 @@ struct RingPlace {
             .title = "The pipeline's name has a line break",
             .body = "the pipeline's name and its description must each fit on one line",
             .processor_name = {},
+            .core_number = std::nullopt,
         };
     }
     if (graph.processors.empty() && is_for_compiling) {
@@ -1370,6 +1415,7 @@ struct RingPlace {
             .title = "The pipeline is empty",
             .body = "the pipeline holds no processor",
             .processor_name = {},
+            .core_number = std::nullopt,
         };
     }
     for (const GraphProcessor& processor : graph.processors) {
@@ -1391,6 +1437,14 @@ struct RingPlace {
         }
         if (std::optional<PipelineProblem> refusal =
                 refusal_of_unconnected_ports(graph, processor)) {
+            return refusal;
+        }
+    }
+    for (const GraphCore& core : graph.cores) {
+        if (!is_for_compiling) {
+            break;
+        }
+        if (std::optional<PipelineProblem> refusal = refusal_of_core_sharing(graph, core)) {
             return refusal;
         }
     }

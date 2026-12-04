@@ -17,7 +17,7 @@ if ! objdump --version 2>/dev/null | grep -q "GNU objdump"; then
 fi
 
 newest_program=""
-for program in build/falcon_debug_pipeline build/falcon_debug_pipeline_og build/falcon_pipeline; do
+for program in build/falcon_debug_pipeline build/falcon_debug_pipeline_og build/last_compiled_pipeline; do
     if [ -f "$program" ] && { [ -z "$newest_program" ] || [ "$program" -nt "$newest_program" ]; }; then
         newest_program=$program
     fi

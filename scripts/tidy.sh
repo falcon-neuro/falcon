@@ -190,13 +190,27 @@ done < "$run_directory/roots"
 
 echo "linting $(wc -l < "$run_directory/stale") of $(wc -l < "$run_directory/roots") files"
 
-export pending_directory clean_directory
-xargs -d '\n' -r -P "$(nproc)" -n 1 sh -c '
+# Every online CPU, the isolated ones too. Linux puts no process on an isolated CPU by itself, and
+# nproc counts only the others, so each worker pins its clang-tidy to the CPU of its slot.
+online_cpus=$(awk -F, '{
+    for (range_index = 1; range_index <= NF; range_index++) {
+        bound_count = split($range_index, bounds, "-")
+        last_cpu = bound_count == 1 ? bounds[1] : bounds[2]
+        for (cpu = bounds[1]; cpu <= last_cpu; cpu++) {
+            print cpu
+        }
+    }
+}' /sys/devices/system/cpu/online)
+worker_count=$(printf '%s\n' "$online_cpus" | wc -l)
+
+export pending_directory clean_directory online_cpus
+xargs -d '\n' -r -P "$worker_count" -n 1 --process-slot-var=worker_slot sh -c '
     root=$1
     clean_manifest=$clean_directory/$root.manifest
+    worker_cpu=$(printf "%s\n" "$online_cpus" | sed -n "$((worker_slot + 1))p")
     # Under --all the old manifest can still match, so it must not outlive a lint that fails.
     rm -f "$clean_manifest"
-    if output=$(clang-tidy -p build --quiet "$root") && [ -z "$output" ]; then
+    if output=$(taskset -c "$worker_cpu" clang-tidy -p build --quiet "$root") && [ -z "$output" ]; then
         mkdir -p "$(dirname "$clean_manifest")"
         mv "$pending_directory/$root.manifest" "$clean_manifest"
     else

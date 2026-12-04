@@ -1,8 +1,10 @@
 #pragma once
 #include <cxxabi.h>
+#include <grp.h>
 #include <pmmintrin.h>
 #include <pthread.h>
 #include <pwd.h>
+#include <sys/fsuid.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <xmmintrin.h>
@@ -26,10 +28,11 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <thread>
 #include <typeinfo>
+#include <utility>
 #include <vector>
+#include "own_core.cpp"
 #include "rings.cpp"
 #include "run_log_lines.cpp"
 
@@ -51,22 +54,48 @@ thread_local int core_number_of_this_thread = -1;  // set by run_on_cores()
 std::mutex registered_names_mutex;
 std::vector<std::string_view> registered_names;
 
+// The processors that exist, each with the core whose thread built it. Guarded by
+// registered_names_mutex.
+struct BuiltProcessor {
+    std::string_view name;
+    int core_number = -1;
+    bool is_needing_its_own_core = false;
+};
+std::vector<BuiltProcessor> built_processors;
+
 // A processor's `name` member. While it exists, no other processor can take the name, so every
 // line names one processor. It can't be copied, since a copy would register the name again.
 class RegisteredName {
 public:
-    explicit RegisteredName(ProcessorName name) : name_(name) {
+    // A processor passes itself, `name(processor_name, this)`, so that the engine learns from
+    // its type whether it needs a core of its own. Nothing else tells the engine a processor's
+    // type. The
+    // processor isn't built yet, so nothing of it is read. Not a pointer to const: GCC takes one
+    // for a read of the unbuilt processor and refuses to compile.
+    template <typename ProcessorType>
+    RegisteredName(ProcessorName name, ProcessorType* /*processor*/) : name_(name) {
         const std::string_view text = name.c_str();
         const std::scoped_lock lock(registered_names_mutex);
         if (std::ranges::contains(registered_names, text)) {
             throw std::runtime_error(std::format("two processors are named {}", text));
         }
         registered_names.push_back(text);
+        // A processor built outside a core's thread, e.g. in a test, belongs to no core.
+        if (core_number_of_this_thread >= 0) {
+            built_processors.push_back({
+                .name = text,
+                .core_number = core_number_of_this_thread,
+                .is_needing_its_own_core = std::derived_from<ProcessorType, NeedsItsOwnCore>,
+            });
+        }
     }
 
     ~RegisteredName() {
         const std::scoped_lock lock(registered_names_mutex);
-        std::erase(registered_names, std::string_view(name_.c_str()));
+        const std::string_view text = name_.c_str();
+        std::erase(registered_names, text);
+        std::erase_if(built_processors,
+                      [text](const BuiltProcessor& processor) { return processor.name == text; });
     }
 
     RegisteredName(const RegisteredName&) = delete;
@@ -138,6 +167,7 @@ inline constexpr std::string_view RUN_NAME_ARGUMENT = "--run-name";
 // Who a run's directory and files belong to. Under sudo, the engine runs as root, but they go to
 // the user who ran sudo.
 struct RunOwner {
+    std::string user_name;
     uid_t user_id = 0;
     gid_t group_id = 0;
     bool is_sudo = false;
@@ -159,22 +189,48 @@ struct RunOwner {
                     : std::string("can't find the current user"));
     }
     return {
+        .user_name = entry.pw_name,
         .user_id = entry.pw_uid,
         .group_id = entry.pw_gid,
         .is_sudo = is_sudo,
     };
 }
 
-void give_to_owner(const std::filesystem::path& path, const RunOwner& owner) {
-    if (owner.is_sudo && chown(path.c_str(), owner.user_id, owner.group_id) != 0) {
-        throw std::runtime_error(
-            std::format("can't give {} to the user who ran sudo", path.string()));
+[[nodiscard]] std::size_t count_threads_of_this_process() {
+    std::size_t thread_count = 0;
+    for ([[maybe_unused]] const std::filesystem::directory_entry& thread_entry :
+         std::filesystem::directory_iterator("/proc/self/task")) {
+        ++thread_count;
     }
+    return thread_count;
 }
 
-void make_missing_directory(const std::filesystem::path& path, const RunOwner& owner) {
-    if (std::filesystem::create_directory(path)) {
-        give_to_owner(path, owner);
+// Under sudo, the engine keeps root for everything but files, where it acts as the user who ran
+// sudo: every file and directory the run creates is theirs from its creation, so a run killed
+// before its end leaves nothing of root's. Linux keeps this identity per thread, and a new thread
+// copies its creator's, so it must be taken while the main thread is the only one.
+void take_owner_as_file_identity(const RunOwner& owner) {
+    if (!owner.is_sudo) {
+        return;
+    }
+    if (count_threads_of_this_process() != 1) {
+        throw std::logic_error(
+            "the engine must act as the user who ran sudo before its first thread starts");
+    }
+    if (initgroups(owner.user_name.c_str(), owner.group_id) != 0) {
+        throw std::runtime_error(
+            std::format("can't take the groups of {}, who ran sudo", owner.user_name));
+    }
+    // Neither call reports an error; asked for an ID that can't be taken, each returns the
+    // current one, which is how the result is checked.
+    constexpr auto unchanged_group_id = static_cast<gid_t>(-1);
+    constexpr auto unchanged_user_id = static_cast<uid_t>(-1);
+    setfsgid(owner.group_id);
+    setfsuid(owner.user_id);
+    if (std::cmp_not_equal(setfsgid(unchanged_group_id), owner.group_id) ||
+        std::cmp_not_equal(setfsuid(unchanged_user_id), owner.user_id)) {
+        throw std::runtime_error(
+            std::format("can't act as {}, who ran sudo, for the run's files", owner.user_name));
     }
 }
 
@@ -186,10 +242,9 @@ void make_missing_directory(const std::filesystem::path& path, const RunOwner& o
 // <the program's folder>/runs/<run name>_<date>_<time>/, or <date>_<time>/ for a run without a
 // name; new for every run. Beside the program, so that a pipeline's runs lie in its directory
 // wherever that directory is.
-[[nodiscard]] std::filesystem::path make_run_directory(const RunArguments& run_arguments,
-                                                       const RunOwner& owner) {
+[[nodiscard]] std::filesystem::path make_run_directory(const RunArguments& run_arguments) {
     const std::filesystem::path runs_directory = program_directory() / "runs";
-    make_missing_directory(runs_directory, owner);
+    std::filesystem::create_directory(runs_directory);
 
     const std::time_t now = std::time(nullptr);
     std::tm local_time{};
@@ -208,7 +263,6 @@ void make_missing_directory(const std::filesystem::path& path, const RunOwner& o
         throw std::runtime_error(
             std::format("the run's directory {} exists already", run_directory_path.string()));
     }
-    give_to_owner(run_directory_path, owner);
     return run_directory_path;
 }
 
@@ -230,32 +284,38 @@ std::filesystem::path run_directory_path;
     return run_directory_path;
 }
 
-// Under sudo, processors make their files as root, so these go to the owner once the run ends.
-void give_run_files_to_owner(const std::filesystem::path& directory,
-                             const RunOwner& owner) noexcept {
-    if (!owner.is_sudo) {
-        return;
-    }
-    bool has_failed = false;
+// --- Reporting ---
+
+// Main thread, once every core has built its processors. The designer refuses such a pipeline; one
+// written by hand only gets this warning.
+void warn_of_processors_without_their_own_core() noexcept {
     try {
-        std::error_code listing_error;
-        for (std::filesystem::recursive_directory_iterator entry(directory, listing_error);
-             !listing_error && entry != std::filesystem::recursive_directory_iterator();
-             entry.increment(listing_error)) {
-            if (chown(entry->path().c_str(), owner.user_id, owner.group_id) != 0) {
-                has_failed = true;
+        std::vector<std::string> warnings;
+        {
+            const std::scoped_lock lock(registered_names_mutex);
+            for (const BuiltProcessor& processor : built_processors) {
+                if (!processor.is_needing_its_own_core) {
+                    continue;
+                }
+                const auto processor_count_of_its_core =
+                    std::ranges::count_if(built_processors, [&](const BuiltProcessor& other) {
+                        return other.core_number == processor.core_number;
+                    });
+                if (processor_count_of_its_core > 1) {
+                    warnings.push_back(
+                        std::format("{}. {}", own_core_title(processor.name),
+                                    own_core_body(processor.name, processor.core_number)));
+                }
             }
         }
-        has_failed = has_failed || static_cast<bool>(listing_error);
+        for (const std::string& warning : warnings) {
+            log_engine(MessageType::Warning, "{}", warning);
+        }
     } catch (...) {
-        has_failed = true;
-    }
-    if (has_failed) {
-        std::fputs("falcon: can't give every file of the run to the user who ran sudo\n", stderr);
+        log_engine(MessageType::Warning,
+                   "can't check whether every processor that needs its own core has one");
     }
 }
-
-// --- Reporting ---
 
 // Main thread only.
 void report_ring_drops() noexcept {
@@ -327,16 +387,19 @@ sigset_t stop_signals() {
 void wait_for_stop_signal(const sigset_t& signals, std::span<MessageChannelReader> readers) {
     bool is_running_reported = false;
     while (is_pipeline_running) {
-        const timespec timeout{.tv_sec = 0, .tv_nsec = 100'000'000};  // MESSAGE_INTERVAL_SECONDS
+        // Also how often a flood of one kind of message gets a line, since a kind sends its next
+        // record only once the main thread has taken the previous one.
+        const timespec timeout{.tv_sec = 0, .tv_nsec = 100'000'000};
         const int signal_number = sigtimedwait(&signals, nullptr, &timeout);
         if (!is_running_reported && start_barrier->try_wait() && !has_startup_failed) {
+            warn_of_processors_without_their_own_core();
             log_engine(MessageType::Log, PIPELINE_IS_RUNNING_LINE);
             is_running_reported = true;
         }
         if (signal_number > 0) {
             log_engine(MessageType::Log, "{} received, stopping",
                        signal_number == SIGINT ? "Ctrl+C" : "SIGTERM");
-            is_pipeline_running = false;
+            stop_pipeline();
         }
         report_everything(readers);
     }
@@ -345,16 +408,13 @@ void wait_for_stop_signal(const sigset_t& signals, std::span<MessageChannelReade
 // Reads the command line, makes the run's directory, opens its log file, and makes one message
 // channel per core. Returns false if the run can't start.
 [[nodiscard]] bool start_run(const CommandLine& command_line, std::size_t core_count,
-                             RunOwner& owner,
                              std::vector<std::unique_ptr<MessageChannel>>& channels) noexcept {
     try {
         start_run_clock();
         const RunArguments run_arguments = read_run_arguments(command_line);
-        owner = find_run_owner();
-        run_directory_path = make_run_directory(run_arguments, owner);
-        const std::filesystem::path log_path = run_directory_path / "falcon.log";
-        logger.open(log_path);
-        give_to_owner(log_path, owner);
+        take_owner_as_file_identity(find_run_owner());
+        run_directory_path = make_run_directory(run_arguments);
+        logger.open(run_directory_path / "falcon.log");
         for (std::size_t core_index = 0; core_index < core_count; ++core_index) {
             channels.push_back(std::make_unique<MessageChannel>());
         }
@@ -374,7 +434,7 @@ void end_run_after_core_failure() noexcept {
     } else {
         has_startup_failed = true;
     }
-    is_pipeline_running = false;
+    stop_pipeline();
     if (!has_arrived_at_start_barrier) {
         start_barrier->count_down();  // release the cores waiting at the barrier
     }
@@ -415,10 +475,9 @@ int run_on_cores(int argument_count, char** arguments,
         return 1;
     }
 
-    RunOwner owner;
     std::vector<std::unique_ptr<MessageChannel>> channels;
     if (!start_run({.argument_count = argument_count, .arguments = arguments}, core_threads.size(),
-                   owner, channels)) {
+                   channels)) {
         return 1;
     }
     log_engine(MessageType::Log, "the run starts, writing into {}", run_directory_path.c_str());
@@ -466,7 +525,7 @@ int run_on_cores(int argument_count, char** arguments,
         // so the started ones pass the start barrier, see has_startup_failed and return.
         log_engine(MessageType::Error, "can't start a core's thread: {}", error.what());
         has_startup_failed = true;
-        is_pipeline_running = false;
+        stop_pipeline();
         for (std::size_t missing = threads.size(); missing < core_threads.size(); ++missing) {
             latch.count_down();
         }
@@ -486,6 +545,5 @@ int run_on_cores(int argument_count, char** arguments,
         log_engine(MessageType::Log, "the run ended");
     }
     logger.close();
-    give_run_files_to_owner(run_directory_path, owner);
     return (has_startup_failed || has_run_failed) ? 1 : 0;
 }

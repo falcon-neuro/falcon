@@ -51,7 +51,7 @@ struct LevelCrossingDetector {
         EventOutputBuffer<LevelCrossings<InputStreamInfo>, 1> output;
     };
 
-    explicit LevelCrossingDetector(ProcessorName processor_name) : name(processor_name) {}
+    explicit LevelCrossingDetector(ProcessorName processor_name) : name(processor_name, this) {}
 
     RegisteredName name;
 

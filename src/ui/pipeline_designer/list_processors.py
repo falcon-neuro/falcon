@@ -369,7 +369,9 @@ def read_file(clang, clang_flags, source_root, path):
                                            for parameter in parameters if parameter.get("kind") == "TemplateTypeParmDecl"},
                            "options": options, "constants": constants,
                            "ports": [port for port in ports if port is not None],
-                           "starts_stream": starts_stream})
+                           "starts_stream": starts_stream,
+                           "is_needing_its_own_core": any(base.get("type", {}).get("qualType") == "NeedsItsOwnCore"
+                                                          for base in record.get("bases", []))})
     return path, processors, events, problems
 
 
@@ -554,7 +556,9 @@ def write_output(output, processors, events):
         lines.append("                         .options = all_processors_detail::%s_options," % name)
         lines.append("                         .constants = all_processors_detail::%s_constants," % name)
         lines.append("                         .ports = all_processors_detail::%s_ports," % name)
-        lines.append("                         .starts_stream = %s}," % ("true" if processor["starts_stream"] else "false"))
+        lines.append("                         .starts_stream = %s," % ("true" if processor["starts_stream"] else "false"))
+        lines.append("                         .is_needing_its_own_core = %s}," % (
+            "true" if processor["is_needing_its_own_core"] else "false"))
     lines += ["}};", ""]
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(lines), encoding="utf-8")
