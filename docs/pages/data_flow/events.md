@@ -24,6 +24,12 @@ The event belongs to the sample on which the power crossed the threshold. A ripp
 
 The event holds the header of that sample only. The power is one value for the whole stream, so the event names no channel. It says neither how strong the ripple becomes nor how long it lasts.
 
+## LockoutChange
+
+[`RippleDetector`](../processors/ripple_detector.md) emits a {{ api("LockoutChange") }} event each time its lockout begins or ends, so that the lockout can be recorded and shown on its exact samples.
+
+The event holds the header of the sample on which the lockout began or ended, and `is_in_lockout`: on when it began, off when it ended. The lockout begins on the sample that crossed the threshold, the same sample as its `Ripple` event, and ends on the first sample tested after it.
+
 ## TriggerEvent
 
 [`Trigger`](../processors/trigger.md) emits a {{ api("TriggerEvent") }} each time it fires. A `TriggerEvent` stands for a decision to act. Connected to [`PCIeParallelOutput`](../processors/pcie_parallel_output.md), for example, each one starts a pulse.

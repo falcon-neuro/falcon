@@ -468,18 +468,28 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
     return std::format("{}<{}>{}", options_type_of(*processor.type), list_length.value_or(0), text);
 }
 
+// An optional output's type without its std::optional, e.g. "EventOutputBuffer<Ripple, 1>" for
+// "std::optional<EventOutputBuffer<Ripple, 1>>". Any other type is returned as it is.
+[[nodiscard]] inline std::string_view without_optional(std::string_view type_text) {
+    constexpr std::string_view optional_start = "std::optional<";
+    if (type_text.starts_with(optional_start) && type_text.ends_with('>')) {
+        type_text.remove_prefix(optional_start.size());
+        type_text.remove_suffix(1);
+    }
+    return type_text;
+}
+
 // The type of the buffer that an output of this type writes, e.g. "EventBuffer<ScheduledEvent, 1>"
-// for "EventOutputBuffer<ScheduledEvent, 1>".
+// for "EventOutputBuffer<ScheduledEvent, 1>" or for an optional one.
 [[nodiscard]] inline WrittenText buffer_type_of(std::string_view resolved_output_type_text) {
     constexpr std::string_view event_output_start = "EventOutputBuffer<";
     constexpr std::string_view sample_output_start = "SampleOutputBuffer<";
-    if (resolved_output_type_text.starts_with(event_output_start)) {
-        return std::format("EventBuffer<{}",
-                           resolved_output_type_text.substr(event_output_start.size()));
+    const std::string_view output_type = without_optional(resolved_output_type_text);
+    if (output_type.starts_with(event_output_start)) {
+        return std::format("EventBuffer<{}", output_type.substr(event_output_start.size()));
     }
-    if (resolved_output_type_text.starts_with(sample_output_start)) {
-        return std::format("SampleBuffer<{}",
-                           resolved_output_type_text.substr(sample_output_start.size()));
+    if (output_type.starts_with(sample_output_start)) {
+        return std::format("SampleBuffer<{}", output_type.substr(sample_output_start.size()));
     }
     return std::unexpected(PipelineProblem{
         .title = "An output has no buffer",

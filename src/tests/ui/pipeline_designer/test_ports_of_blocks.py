@@ -130,7 +130,7 @@ def test_inputs_stand_with_the_shortest_name_on_top_and_outputs_with_it_at_the_b
         inputs = rows_from_the_top("input")
         assert sorted(inputs) == ["input", "is_detection_enabled", "threshold_multiplier"]
         assert inputs[0] == "input"
-        assert rows_from_the_top("output") == ["is_in_lockout", "output"]
+        assert rows_from_the_top("output") == ["is_in_lockout_event", "is_in_lockout", "output"]
 
 
 def test_click_on_a_block_s_name_selects_it_though_its_ports_come_in_above_the_name():

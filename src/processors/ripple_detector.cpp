@@ -14,6 +14,13 @@ struct Ripple : Event {
     SampleHeader header{};
 };
 
+/// The detector's lockout began or ended, on the sample that began or ended it.
+struct LockoutChange : Event {
+    SampleHeader header{};
+    /// Whether the detector is in its lockout from this sample on.
+    bool is_in_lockout = false;
+};
+
 struct RippleDetectorOptions {
     /// The time over which the detector averages the signal to learn its usual level and spread,
     /// in seconds. For the first such period after the start it only learns and detects nothing.
@@ -53,6 +60,10 @@ struct RippleDetector {
         /// On from the sample that crossed the threshold until the lockout has passed, off
         /// otherwise. It lasts as long as the lockout, not as long as the ripple.
         std::optional<StateOutput<bool, false>> is_in_lockout = std::nullopt;
+        // Two changes can fall on one sample: the lockout ends, and a threshold raised during it
+        // lets that same sample cross again.
+        /// One event each time is_in_lockout changes, on the sample that changed it.
+        std::optional<EventOutputBuffer<LockoutChange, 2>> is_in_lockout_event = std::nullopt;
     };
 
     explicit RippleDetector(ProcessorName processor_name) : name(processor_name, this) {}
@@ -79,9 +90,7 @@ struct RippleDetector {
             --lockout_samples_left_;
             return;
         }
-        if (connections.is_in_lockout) {
-            *connections.is_in_lockout = false;
-        }
+        set_is_in_lockout(connections, false);
         if (!connections.is_detection_enabled) {
             return;
         }
@@ -95,9 +104,7 @@ struct RippleDetector {
         if (is_crossing) {
             lockout_samples_left_ = lockout_samples;
             connections.output.push(connections.input.header, Ripple{});
-            if (connections.is_in_lockout) {
-                *connections.is_in_lockout = true;
-            }
+            set_is_in_lockout(connections, true);
         }
         add_to_statistics(envelope, smoothing_weight);
     }
@@ -118,6 +125,22 @@ private:
     // Of the last tested sample: it stands still during a lockout and while detection is disabled,
     // so the first sample after a lockout never counts as a crossing.
     double previous_distance_ = 0;
+    // Kept apart from the state output, which may be unconnected while the event output isn't.
+    bool is_in_lockout_ = false;
+
+    void set_is_in_lockout(Connections& connections, bool is_in_lockout) {
+        if (connections.is_in_lockout) {
+            *connections.is_in_lockout = is_in_lockout;
+        }
+        if (is_in_lockout == is_in_lockout_) {
+            return;
+        }
+        is_in_lockout_ = is_in_lockout;
+        if (connections.is_in_lockout_event) {
+            connections.is_in_lockout_event->push(connections.input.header,
+                                                  LockoutChange{.is_in_lockout = is_in_lockout});
+        }
+    }
 
     void burn_in(double envelope) {
         if (burn_in_samples_done_ == 0) {

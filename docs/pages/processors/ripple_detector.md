@@ -17,6 +17,7 @@ The detector doesn't filter. Its input normally comes from a band-pass filter, f
 | Input | `is_detection_enabled` | A state value: whether the detector detects. It is on when nothing is connected. |
 | Output | `output` | [`Ripple`](../data_flow/events.md#ripple) events: one for each detected ripple, on the sample at which the power crossed the threshold. |
 | Output | `is_in_lockout` | A state value: on from the sample that crossed the threshold until the lockout has passed, off otherwise. It may be left unconnected. |
+| Output | `is_in_lockout_event` | [`LockoutChange`](../data_flow/events.md#lockoutchange) events: one each time `is_in_lockout` turns on or off, on the sample that turned it. It may be left unconnected. |
 
 ## Options
 

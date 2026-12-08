@@ -67,8 +67,8 @@ def test_event_of_no_sample_is_not_taken_where_a_sample_is_needed():
 
         note = note_of(designer, port(benchmark, "input", "input"))
         assert note.startswith(
-            "This input takes LevelCrossings, Ripple, Spikes or TriggerEvent events, and the "
-            "picked output gives ScheduledEvent events.\n\n")
+            "This input takes LevelCrossings, LockoutChange, Ripple, Spikes or TriggerEvent "
+            "events, and the picked output gives ScheduledEvent events.\n\n")
 
 
 def test_port_with_slots_takes_every_kind_of_event():
