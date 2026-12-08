@@ -32,11 +32,12 @@ Asset generation will be done after UI is done. This side of the project is park
   | RippleDetector | Ripple burst |
   | Trigger | Channels merging |
   | SignalGenerator | Source symbol |
-  | Capture | Floppy disk |
+  | Capture | Record: a ring around a filled dot |
   | PCIeParallelOutput | D-sub connector |
   | Gain, the template processor | Amplifier |
   | EventGenerator | Metronome |
 
+- **Capture's record symbol** replaced a floppy disk, since Capture shows in the ephys viewer as well as records (asked for by the user on 8 December 2026: "give me this universal circle capture icon for it, drop the floppy disk").
 - **EventGenerator's metronome** replaced a tuning fork that had stood in for it (asked for by the user on 29 November 2026: "i hate the event generators icon, can you make it metronome instead").
 - The brochure: [assets/processor_icons_brochure.html](../../assets/processor_icons_brochure.html) shows every saved icon at several sizes, in both themes, and holds five candidates for each processor that is open, none at present. Its `icon-data` block holds a copy of each drawing, so a change to an icon is made in both.
 - Choosing with the brochure: open it in a browser. On each open row, click one candidate, or press **Reject all five** and write what needs to be improved (asked for by the user on 23 November 2026). Then copy from the bottom bar: the picks on one line, then one line for each rejected row with its reason. A rejected row gets five new candidates, drawn from its reason.
