@@ -15,6 +15,7 @@ nav = [
     "overview.md",
     { "Processors" = [
       "processor_reference.md",
+      "processors/capture.md",
       "processors/event_generator.md",
       "processors/event_logger.md",
       "processors/fir_filter.md",
@@ -23,7 +24,6 @@ nav = [
       "processors/level_crossing_detector.md",
       "processors/neuralynx_input.md",
       "processors/pcie_parallel_output.md",
-      "processors/recorder.md",
       "processors/ripple_detector.md",
       "processors/signal_generator.md",
       "processors/spike_detector.md",

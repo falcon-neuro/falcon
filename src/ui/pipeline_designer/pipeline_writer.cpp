@@ -1188,7 +1188,7 @@ struct RingPlace {
 
 // Why the names of the pipeline's outputs can't be written, or none if they can. A name is the
 // start of its output's buffer and rings, so it has to be one that a variable can have, and what
-// processors make of two outputs, e.g. a Recorder's file, couldn't tell two of one name apart.
+// processors make of two outputs, e.g. Capture's file, couldn't tell two of one name apart.
 [[nodiscard]] inline std::optional<PipelineProblem> refusal_of_output_names(
     const PipelineGraph& graph) {
     struct NamedOutput {

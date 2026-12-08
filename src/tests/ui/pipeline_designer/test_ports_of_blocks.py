@@ -82,7 +82,7 @@ def test_no_block_shows_its_ports_while_a_processor_is_dragged():
         designer.start_drag("panel/EventLogger")
         designer.drag_to(designer.target(f"block/{trigger}").point())
         assert processors_showing_ports(designer) == []
-        designer.drag_to(designer.target("panel/Recorder").point())
+        designer.drag_to(designer.target("panel/Capture").point())
         designer.drop()
 
 

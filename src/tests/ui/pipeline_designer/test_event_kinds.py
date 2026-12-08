@@ -76,8 +76,8 @@ def test_port_with_slots_takes_every_kind_of_event():
         generator = designer.add_processor("EventGenerator", core=0)
         ripple_detector = designer.add_processor("RippleDetector", core=0)
         spike_detector = designer.add_processor("SpikeDetector", core=0)
-        recorder = designer.add_processor("Recorder", core=0)
-        designer.connect((generator, "output"), (recorder, "inputs"))
-        designer.connect((ripple_detector, "output"), (recorder, "inputs"))
-        designer.connect((spike_detector, "output"), (recorder, "inputs"))
+        capture = designer.add_processor("Capture", core=0)
+        designer.connect((generator, "output"), (capture, "inputs"))
+        designer.connect((ripple_detector, "output"), (capture, "inputs"))
+        designer.connect((spike_detector, "output"), (capture, "inputs"))
         assert len(designer.connections()) == 3

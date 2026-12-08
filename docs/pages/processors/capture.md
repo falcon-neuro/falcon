@@ -1,12 +1,12 @@
 ---
-description: "Falcon's Recorder: writes the samples and events of its connections into one file. Its inputs and options, what is recorded, the file's format and how to read it with Python."
+description: "Falcon's Capture: writes the samples and events of its connections into one file. Its inputs and options, what is recorded, the file's format and how to read it with Python."
 ---
 
-# Recorder
+# Capture
 
-{{ api("Recorder") }} writes everything its connections bring, samples and events alike, into one file in the run's directory, for analysis after the run.
+{{ api("Capture") }} writes everything its connections bring, samples and events alike, into one file in the run's directory, for analysis after the run.
 
-Writing to a file can stall for a moment. The recorder should therefore run on a core that isn't realtime, behind [rings](../data_flow/rings.md), where it can't hold up another core.
+Writing to a file can stall for a moment. Capture should therefore run on a core that isn't realtime, behind [rings](../data_flow/rings.md), where it can't hold up another core.
 
 ## Inputs
 
@@ -16,7 +16,7 @@ Writing to a file can stall for a moment. The recorder should therefore run on a
 
 Each connection has a name, by which the file calls it (see [The file](#the-file)). A name holds letters, digits and `_` only, and can't be empty.
 
-The recorder has no output.
+Capture has no output.
 
 ## Options
 
@@ -24,7 +24,7 @@ The recorder has no output.
 |--------|---------|---------|
 | `file_name` | The name of the file, in the run's directory. It is a name only, without a folder. | `recording.bin` |
 
-The file must not exist yet, so two recorders in one graph need different file names.
+The file must not exist yet, so two Captures in one graph need different file names.
 
 ## What is recorded
 
@@ -33,9 +33,9 @@ The file must not exist yet, so two recorders in one graph need different file n
 | A sample | Its number and the value of every channel. The times in its header and its number of lost samples are not recorded. |
 | An event | Every value it holds. For an event that belongs to a sample, this includes the whole header. |
 
-The recorder gathers 1024 samples of a connection before it writes them, which is 34 ms of samples at 30 kHz. It writes an event when the event arrives.
+Capture gathers 1024 samples of a connection before it writes them, which is 34 ms of samples at 30 kHz. It writes an event when the event arrives.
 
-When the run ends, the recorder writes the samples it still holds and then writes to the log how many records each connection gave. A run that is killed loses the samples that were still gathered, up to 1023 for each connection.
+When the run ends, Capture writes the samples it still holds and then writes to the log how many records each connection gave. A run that is killed loses the samples that were still gathered, up to 1023 for each connection.
 
 ## The file
 
@@ -127,9 +127,9 @@ A stream of 384 channels at 30 kHz, for example, fills 46.3 MB per second, which
 
 ## Lost samples
 
-The recorder writes the samples it receives and doesn't fill a gap. Lost samples therefore show in a recording as a jump in the sample numbers. An event that belongs to a sample also holds the number of samples lost before it.
+Capture writes the samples it receives and doesn't fill a gap. Lost samples therefore show in a recording as a jump in the sample numbers. An event that belongs to a sample also holds the number of samples lost before it.
 
 ## Limitations
 
-- The recorder records for the whole run. It can't be started or stopped during a run.
+- Capture records for the whole run. It can't be started or stopped during a run.
 - The file's format has a version number, 2 for the format described here. A later version may differ.

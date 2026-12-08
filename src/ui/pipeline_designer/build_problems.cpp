@@ -25,7 +25,7 @@ struct CodePlace {
 struct BuildProblem {
     std::string title;  // what is wrong, in a few words
     std::string body;   // the same in full, or empty where the title says it all
-    std::string place;  // where the compiler found it, e.g. "recorder.cpp, line 98", or empty
+    std::string place;  // where the compiler found it, e.g. "capture.cpp, line 98", or empty
     CodePlace found_at;
     // The line that asked for the code the problem was found in, e.g. the line of pipeline.cpp
     // that declares a processor whose own static_assert failed. No place where the compiler
@@ -41,7 +41,7 @@ struct BuildProblem {
 };
 
 // The place that a compiler writes as "<file>:<line>:<column>", e.g.
-// "/home/lab/falcon/src/processors/recorder.cpp:98:30" gives that file and line 98. None for
+// "/home/lab/falcon/src/processors/capture.cpp:98:30" gives that file and line 98. None for
 // anything else, e.g. the linker's name in front of its error.
 [[nodiscard]] inline std::optional<CodePlace> place_written_as(std::string_view written) {
     const std::size_t column_colon = written.rfind(':');
@@ -64,7 +64,7 @@ struct BuildProblem {
     return CodePlace{.file = std::string(written.substr(0, line_colon)), .line = line};
 }
 
-// A place as the Problems panel words it, e.g. "recorder.cpp, line 98": the file without its
+// A place as the Problems panel words it, e.g. "capture.cpp, line 98": the file without its
 // folders.
 [[nodiscard]] inline std::string text_of_place(const CodePlace& place) {
     return std::format("{}, line {}", std::filesystem::path(place.file).filename().string(),

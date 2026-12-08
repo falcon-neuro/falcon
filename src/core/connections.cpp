@@ -303,7 +303,7 @@ using StateOutput = Out<StateValue<StateType, initial_value>>;
 
 // --- Ports with slots ---
 
-// What a processor calls one connection of a port with slots, e.g. in a Recorder's file. A type a
+// What a processor calls one connection of a port with slots, e.g. in Capture's file. A type a
 // template argument can hold. consteval, so a name with any other character is a compile error
 // where it is written, and no processor has to check one.
 struct SlotName {

@@ -472,7 +472,7 @@ public:
     }
 
     // What a port that takes several connections calls the one an output feeds it, e.g. in a
-    // Recorder's file: the name the user gave what the output gives, or else its processor's name
+    // Capture's file: the name the user gave what the output gives, or else its processor's name
     // and its own, e.g. spike_detector_output.
     [[nodiscard]] std::string name_of_output(const OutputReference& output) const {
         const auto renamed = std::ranges::find(renamed_outputs, output, &RenamedOutput::output);
@@ -498,7 +498,7 @@ public:
     }
 
     // Whether another output of the pipeline has the name this one has. Two of one name can't be
-    // told apart in what processors make of them, e.g. a Recorder's file.
+    // told apart in what processors make of them, e.g. Capture's file.
     [[nodiscard]] bool is_output_name_shared(const OutputReference& output) const {
         const std::string output_name = name_of_output(output);
         return std::ranges::any_of(processors, [&](const GraphProcessor& processor) {

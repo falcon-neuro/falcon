@@ -146,7 +146,7 @@ def write_some_pipelines(home):
     write_pipeline(home, "spike_recording", "Spike recording",
                    "Detects spikes on 384 channels of a Neuropixels probe and records every one "
                    "of them with the signal around it, to sort them after the session. The "
-                   "recorder runs on a core that isn't realtime, so that a slow disk never holds "
+                   "capture runs on a core that isn't realtime, so that a slow disk never holds "
                    "a detector up.")
     write_pipeline(home, "latency_benchmark", "Latency benchmark")
     write_pipeline(home, "test_bench", "")
@@ -184,7 +184,7 @@ MORE_PIPELINES = (
     ("Burst detection", "Counts the spikes of each channel and triggers on a burst."),
     ("Signal generator test", ""),
     ("Filter comparison", "The same signal through an FIR filter and an IIR filter."),
-    ("Recorder test", ""),
+    ("Capture test", ""),
     ("Round trip, one channel", "Measures the delay from the electrode to the pulse."),
     ("Round trip, every channel", ""),
     ("Sleep session", "Ripple detection for a whole night."),
@@ -517,23 +517,23 @@ class Example(NamedTuple):
     detector: str
     trigger: str
     parallel_output: str
-    recorder: str
+    capture: str
 
 
 def add_example_pipeline(designer):
     """The pipeline of the app's own picture (add_example_pipeline in pipeline_designer.cpp),
     which the driver can't ask for, so it is built here: a generator on core 0, a detector and a
-    trigger in a chain on core 1, an output on core 2 and a recorder on core 3."""
+    trigger in a chain on core 1, an output on core 2 and a capture on core 3."""
     example = Example(
         generator=designer.add_processor("SignalGenerator", core=0),
         detector=designer.add_processor("SpikeDetector", core=1),
         trigger=designer.add_processor("Trigger", core=1),
         parallel_output=designer.add_processor("PCIeParallelOutput", core=2),
-        recorder=designer.add_processor("Recorder", core=3))
+        capture=designer.add_processor("Capture", core=3))
     designer.connect((example.generator, "output"), (example.detector, "input"))
     designer.connect((example.detector, "output"), (example.trigger, "input"))
     designer.connect((example.trigger, "output"), (example.parallel_output, "input"))
-    designer.connect((example.trigger, "output"), (example.recorder, "inputs"))
+    designer.connect((example.trigger, "output"), (example.capture, "inputs"))
     return example
 
 
@@ -772,39 +772,39 @@ def add_processor_to_any_core(designer, type_name, core):
 
 
 @contextlib.contextmanager
-def designer_with_a_recorder_where_the_os_runs():
-    """A generator and a detector on cores 0 and 1 and their recorder on the lowest core that
-    isn't isolated, with the window showing that core. Yields the designer and the recorder."""
+def designer_with_a_capture_where_the_os_runs():
+    """A generator and a detector on cores 0 and 1 and their capture on the lowest core that
+    isn't isolated, with the window showing that core. Yields the designer and the capture."""
     with designer_of_an_empty_pipeline() as designer:
         its_core = lowest_core_that_is_not_isolated()
         generator = designer.add_processor("SignalGenerator", core=0)
         detector = designer.add_processor("SpikeDetector", core=1)
         designer.connect((generator, "output"), (detector, "input"))
         # A drag shows the box of one more core than is in use, and two ports are connected
-        # while both are in view. So the recorder starts beside the detector and gets to a core
+        # while both are in view. So the capture starts beside the detector and gets to a core
         # further on one core at a time.
         first_core = min(its_core, 2)
-        recorder = designer.add_processor("Recorder", core=first_core)
-        designer.connect((detector, "output"), (recorder, "inputs"))
+        capture = designer.add_processor("Capture", core=first_core)
+        designer.connect((detector, "output"), (capture, "inputs"))
         for core in range(first_core + 1, its_core + 1):
-            drop_into_core(designer, f"block/{recorder}/handle", core)
-        assert designer.processors()[recorder]["core"] == its_core
-        yield designer, recorder
+            drop_into_core(designer, f"block/{capture}/handle", core)
+        assert designer.processors()[capture]["core"] == its_core
+        yield designer, capture
 
 
 @designer_picture
 def core_not_isolated(picture_path):
-    with designer_with_a_recorder_where_the_os_runs() as (designer, _):
+    with designer_with_a_capture_where_the_os_runs() as (designer, _):
         picture_at_rest(designer, picture_path)
 
 
 @designer_picture
 def core_not_isolated_with_its_tooltip(picture_path):
-    with designer_with_a_recorder_where_the_os_runs() as (designer, recorder):
-        box = designer.target(f"core/{designer.processors()[recorder]['core']}")
+    with designer_with_a_capture_where_the_os_runs() as (designer, capture):
+        box = designer.target(f"core/{designer.processors()[capture]['core']}")
         # The mark has no name. It stands right of the core's name, above the core's blocks.
         first_point_with_a_tooltip(designer, points_between(
-            box.left, box.top, box.right, designer.target(f"block/{recorder}").top,
+            box.left, box.top, box.right, designer.target(f"block/{capture}").top,
             step_across=int(box.width / 10), step_down=4))
         designer.picture(picture_path)
 
@@ -822,14 +822,14 @@ def connections_of_every_kind(picture_path):
         logger = designer.add_processor("EventLogger", core=1)
         designer.connect((detector, "output"), (logger, "inputs"))
         second_detector = designer.add_processor("RippleDetector", core=2)
-        recorder = designer.add_processor("Recorder", core=2)
+        capture = designer.add_processor("Capture", core=2)
         designer.connect((signal_filter, "output"), (second_detector, "input"))
         # A state value from one core to the next.
         designer.connect((detector, "is_in_lockout"), (second_detector, "is_detection_enabled"))
         # Samples and events, from its own core and from others, into one port.
-        designer.connect((second_detector, "output"), (recorder, "inputs"))
-        designer.connect((detector, "output"), (recorder, "inputs"))
-        designer.connect((generator, "output"), (recorder, "inputs"))
+        designer.connect((second_detector, "output"), (capture, "inputs"))
+        designer.connect((detector, "output"), (capture, "inputs"))
+        designer.connect((generator, "output"), (capture, "inputs"))
         picture_at_rest(designer, picture_path)
 
 
@@ -845,9 +845,9 @@ def add_wide_pipeline(designer):
     designer.connect((detector, "output"), (trigger, "input"))
     parallel_output = add_processor_to_any_core(designer, "PCIeParallelOutput", 4)
     designer.connect((trigger, "output"), (parallel_output, "input"))
-    recorder = add_processor_to_any_core(designer, "Recorder", 5)
-    designer.connect((trigger, "output"), (recorder, "inputs"))
-    designer.connect((detector, "output"), (recorder, "inputs"))
+    capture = add_processor_to_any_core(designer, "Capture", 5)
+    designer.connect((trigger, "output"), (capture, "inputs"))
+    designer.connect((detector, "output"), (capture, "inputs"))
 
 
 @designer_picture
@@ -916,14 +916,14 @@ def options_list_open(picture_path):
 @designer_picture
 def options_text_field(picture_path):
     with designer_of_the_example_pipeline() as (designer, example):
-        select(designer, example.recorder)
+        select(designer, example.capture)
         picture_at_rest(designer, picture_path)
 
 
 @designer_picture
 def options_text_half_typed_and_not_saved(picture_path):
     with designer_of_the_example_pipeline() as (designer, example):
-        select(designer, example.recorder)
+        select(designer, example.capture)
         # A text without its closing quote can't be read back, so the bar says it isn't saved.
         type_in_place_of(designer, "options_panel/input/file_name", '"session_12')
         picture_at_rest(designer, picture_path)
@@ -1203,9 +1203,9 @@ def compile_failed_faulty_block_marked(picture_path):
         generator = designer.add_processor("SignalGenerator", core=0)
         detector = designer.add_processor("SpikeDetector", core=1)
         trigger = designer.add_processor("Trigger", core=1)
-        recorder = designer.add_processor("Recorder", core=2)
+        capture = designer.add_processor("Capture", core=2)
         designer.connect((detector, "output"), (trigger, "input"))
-        designer.connect((trigger, "output"), (recorder, "inputs"))
+        designer.connect((trigger, "output"), (capture, "inputs"))
         mouse_away(designer)
         window_before = window_of(designer)
         designer.click("top_bar/compile")
@@ -1219,14 +1219,14 @@ def compile_failed_faulty_block_marked(picture_path):
 
 @contextlib.contextmanager
 def designer_after_errors_of_the_compiler():
-    """A recorder whose file's name was typed without its quotes, which the designer writes and
-    the compiler refuses with several errors. Yields the designer, the recorder's block and the
+    """A capture whose file's name was typed without its quotes, which the designer writes and
+    the compiler refuses with several errors. Yields the designer, the capture's block and the
     window as it was before the compilation."""
     with designer_of_an_empty_pipeline() as designer:
         generator = designer.add_processor("SignalGenerator", core=0)
-        recorder = designer.add_processor("Recorder", core=1)
-        designer.connect((generator, "output"), (recorder, "inputs"))
-        select(designer, recorder)
+        capture = designer.add_processor("Capture", core=1)
+        designer.connect((generator, "output"), (capture, "inputs"))
+        select(designer, capture)
         type_in_place_of(designer, "options_panel/input/file_name", "recording.bin")
         designer.key("Enter")
         designer.click("options_panel/close")
@@ -1235,7 +1235,7 @@ def designer_after_errors_of_the_compiler():
         designer.click("top_bar/compile")
         assert wait_for_the_build(designer) == "failed", "the compilation didn't fail"
         mouse_away(designer)
-        yield designer, f"block/{recorder}", window_before
+        yield designer, f"block/{capture}", window_before
 
 
 @designer_picture

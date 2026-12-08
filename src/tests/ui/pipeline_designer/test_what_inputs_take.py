@@ -15,7 +15,7 @@ TAKEN_BY_INPUT = {
     ("LevelCrossingDetector", "input"): {SAMPLES},
     ("NeuralynxStreamer", "input"): {SAMPLES},
     ("PCIeParallelOutput", "input"): {EVENTS},
-    ("Recorder", "inputs"): {SAMPLES, EVENTS},
+    ("Capture", "inputs"): {SAMPLES, EVENTS},
     ("RippleDetector", "input"): {SAMPLES},
     ("RippleDetector", "threshold_multiplier"): {STATE_VALUE},
     ("RippleDetector", "is_detection_enabled"): {STATE_VALUE},
@@ -83,7 +83,7 @@ def test_input_with_slots_that_takes_samples_and_events_is_connected_to_both():
     with Designer() as designer:
         signal_generator = designer.add_processor("SignalGenerator", core=0)
         event_generator = designer.add_processor("EventGenerator", core=0)
-        recorder = designer.add_processor("Recorder", core=1)
-        designer.connect((signal_generator, "output"), (recorder, "inputs"))
-        designer.connect((event_generator, "output"), (recorder, "inputs"))
+        capture = designer.add_processor("Capture", core=1)
+        designer.connect((signal_generator, "output"), (capture, "inputs"))
+        designer.connect((event_generator, "output"), (capture, "inputs"))
         assert len(designer.connections()) == 2

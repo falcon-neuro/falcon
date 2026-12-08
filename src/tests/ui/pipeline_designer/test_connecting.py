@@ -54,11 +54,11 @@ def test_an_input_with_slots_takes_several_connections():
     with Designer() as designer:
         first = designer.add_processor("EventGenerator", core=0)
         second = designer.add_processor("EventGenerator", core=0)
-        recorder = designer.add_processor("Recorder", core=0)
-        designer.connect((first, "output"), (recorder, "inputs"))
-        designer.connect((second, "output"), (recorder, "inputs"))
-        assert designer.connections() == [(f"{first}.output", f"{recorder}.inputs"),
-                                          (f"{second}.output", f"{recorder}.inputs")]
+        capture = designer.add_processor("Capture", core=0)
+        designer.connect((first, "output"), (capture, "inputs"))
+        designer.connect((second, "output"), (capture, "inputs"))
+        assert designer.connections() == [(f"{first}.output", f"{capture}.inputs"),
+                                          (f"{second}.output", f"{capture}.inputs")]
 
 
 def picked_port_is_let_go_by(let_go):
@@ -82,7 +82,7 @@ def test_escape_lets_the_picked_port_go():
 
 def test_right_click_anywhere_lets_the_picked_port_go():
     picked_port_is_let_go_by(
-        lambda designer, generator, logger: designer.right_click("panel/Recorder"))
+        lambda designer, generator, logger: designer.right_click("panel/Capture"))
 
 
 def test_right_click_on_a_port_that_fits_lets_the_picked_port_go_too():
@@ -179,26 +179,26 @@ def test_an_input_takes_one_connection_only():
 def test_two_ports_are_connected_once_only():
     with Designer() as designer:
         generator = designer.add_processor("EventGenerator", core=0)
-        recorder = designer.add_processor("Recorder", core=0)
-        designer.connect((generator, "output"), (recorder, "inputs"))
+        capture = designer.add_processor("Capture", core=0)
+        designer.connect((generator, "output"), (capture, "inputs"))
         designer.click(port(generator, "output", "output"))
-        assert (note_of(designer, port(recorder, "input", "inputs")) ==
+        assert (note_of(designer, port(capture, "input", "inputs")) ==
                 "This input is already connected to the picked output.")
-        designer.click(port(recorder, "input", "inputs"))
-        assert designer.connections() == [(f"{generator}.output", f"{recorder}.inputs")]
+        designer.click(port(capture, "input", "inputs"))
+        assert designer.connections() == [(f"{generator}.output", f"{capture}.inputs")]
 
 
 def test_right_click_on_an_input_removes_its_connections():
     with Designer() as designer:
         first = designer.add_processor("EventGenerator", core=0)
         second = designer.add_processor("EventGenerator", core=0)
-        recorder = designer.add_processor("Recorder", core=0)
+        capture = designer.add_processor("Capture", core=0)
         logger = designer.add_processor("EventLogger", core=0)
-        designer.connect((first, "output"), (recorder, "inputs"))
-        designer.connect((second, "output"), (recorder, "inputs"))
+        designer.connect((first, "output"), (capture, "inputs"))
+        designer.connect((second, "output"), (capture, "inputs"))
         designer.connect((first, "output"), (logger, "inputs"))
 
-        designer.right_click(port(recorder, "input", "inputs"))
+        designer.right_click(port(capture, "input", "inputs"))
         assert designer.connections() == [(f"{first}.output", f"{logger}.inputs")]
 
 

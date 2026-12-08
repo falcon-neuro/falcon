@@ -1,9 +1,9 @@
-// Ripple bursts recording pipeline: SignalGenerator -> ring -> Recorder. It records
+// Ripple bursts recording pipeline: SignalGenerator -> ring -> Capture. It records
 // SignalGenerator's ripple bursts so they can be looked at: src/tests/plot_recording.py plots the
 // file. Expect 2 bursts per second on each of the 4 channels, each 80 ms long, a 180 Hz
 // oscillation that swells from 10 µV to 100 µV and back.
 #include "../core/engine.cpp"
-#include "../processors/recorder.cpp"
+#include "../processors/capture.cpp"
 #include "../processors/signal_generator.cpp"
 
 using RippleTestStream = StreamInfo<4, 30000.0, float>;
@@ -26,17 +26,17 @@ void core4() {
 
 void core8() {
     // Processors
-    Recorder<Slots<Slot<"ripple_bursts", SampleBuffer<RippleTestStream>>>,
-             {.file_name = "ripple_bursts.bin"}>
-        recorder{"recorder"};
+    Capture<Slots<Slot<"ripple_bursts", SampleBuffer<RippleTestStream>>>,
+            {.file_name = "ripple_bursts.bin"}>
+        capture{"capture"};
 
     while (next_pass()) {
-        recorder.process({.inputs = {ripple_bursts_ring_to_core8}});
+        capture.process({.inputs = {ripple_bursts_ring_to_core8}});
     }
 }
 
 int main(int argument_count, char** arguments) {
-    // The recorder writes to a file, so its core isn't a realtime one.
+    // Capture writes to a file, so its core isn't a realtime one.
     return run_on_cores(argument_count, arguments,
                         {
                             {.core_number = 4, .entry_point = core4},

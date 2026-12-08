@@ -32,7 +32,7 @@ Asset generation will be done after UI is done. This side of the project is park
   | RippleDetector | Ripple burst |
   | Trigger | Channels merging |
   | SignalGenerator | Source symbol |
-  | Recorder | Floppy disk |
+  | Capture | Floppy disk |
   | PCIeParallelOutput | D-sub connector |
   | Gain, the template processor | Amplifier |
   | EventGenerator | Metronome |

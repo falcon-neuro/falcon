@@ -14,7 +14,7 @@
 #include <vector>
 #include "../core/engine.cpp"
 
-// Recorder: writes what all its connections bring, samples and events alike, into one file in the
+// Capture: writes what all its connections bring, samples and events alike, into one file in the
 // run's directory. The file starts with one line of JSON that names each connection and says how
 // its records are laid out. Chunks follow, each a u32 for the connection, a u32 for the number of
 // records, then that many records of that connection. A sample's record is its number as a u64
@@ -23,8 +23,8 @@
 // size and count, so a reader finds them without knowing the event's type. All little-endian.
 // Writing to a file can block, so it runs on a core that isn't realtime, behind rings.
 
-// How one connection of a Recorder is written.
-struct RecorderSlotFormat {
+// How one connection of a Capture is written.
+struct CaptureSlotFormat {
     bool is_sample_stream = false;
     int channels = 0;  // of a sample stream
     double rate = 0;   // Hz, of a sample stream
@@ -33,15 +33,15 @@ struct RecorderSlotFormat {
     std::span<const EventField> fields;  // of an event
 };
 
-// Defined for each kind of connection a Recorder can write.
+// Defined for each kind of connection a Capture can write.
 template <typename Kind>
-struct RecorderSlotFormatOf;
+struct CaptureSlotFormatOf;
 
 template <typename StreamInfoType>
-struct RecorderSlotFormatOf<SampleBuffer<StreamInfoType>> {
+struct CaptureSlotFormatOf<SampleBuffer<StreamInfoType>> {
     // 1024 samples are about 30 ms at 30 kHz: few chunks for a reader to walk through, and little
     // lost if the run is killed.
-    static constexpr RecorderSlotFormat value{
+    static constexpr CaptureSlotFormat value{
         .is_sample_stream = true,
         .channels = StreamInfoType::channels,
         .rate = StreamInfoType::rate,
@@ -53,12 +53,12 @@ struct RecorderSlotFormatOf<SampleBuffer<StreamInfoType>> {
 };
 
 template <std::derived_from<Event> EventType, int Capacity>
-struct RecorderSlotFormatOf<EventBuffer<EventType, Capacity>> {
+struct CaptureSlotFormatOf<EventBuffer<EventType, Capacity>> {
     static_assert(std::is_trivially_copyable_v<EventType>,
                   "an event is written as its bytes, so it must be a plain struct");
 
     // Events are rare, so a pass's events are written at once, never held back for a full chunk.
-    static constexpr RecorderSlotFormat value{
+    static constexpr CaptureSlotFormat value{
         .is_sample_stream = false,
         .record_bytes = sizeof(EventType),
         .chunk_records = static_cast<std::size_t>(Capacity),
@@ -67,23 +67,23 @@ struct RecorderSlotFormatOf<EventBuffer<EventType, Capacity>> {
 };
 
 template <typename Kind>
-concept RecordableKind = requires { RecorderSlotFormatOf<Kind>::value; };
+concept CapturableKind = requires { CaptureSlotFormatOf<Kind>::value; };
 
 // How each slot of a list is written, in the list's order. Defined only for a list whose every
-// slot is of a kind a Recorder can write.
+// slot is of a kind a Capture can write.
 template <typename SlotList>
-struct RecorderSlotFormatsOf;
+struct CaptureSlotFormatsOf;
 
-template <SlotName... names, RecordableKind... Kinds>
-struct RecorderSlotFormatsOf<Slots<Slot<names, Kinds>...>> {
-    static constexpr std::array<RecorderSlotFormat, sizeof...(Kinds)> value{
-        RecorderSlotFormatOf<Kinds>::value...};
+template <SlotName... names, CapturableKind... Kinds>
+struct CaptureSlotFormatsOf<Slots<Slot<names, Kinds>...>> {
+    static constexpr std::array<CaptureSlotFormat, sizeof...(Kinds)> value{
+        CaptureSlotFormatOf<Kinds>::value...};
 };
 
 template <typename SlotList>
-concept RecordableSlots = requires { RecorderSlotFormatsOf<SlotList>::value; };
+concept CapturableSlots = requires { CaptureSlotFormatsOf<SlotList>::value; };
 
-struct RecorderOptions {
+struct CaptureOptions {
     /// The name of the file, in the run's directory. A name only, without a folder.
     Str file_name = "recording.bin";
 };
@@ -91,11 +91,11 @@ struct RecorderOptions {
 /// Writes everything its connections bring, samples and events alike, into one file in the run's
 /// directory, to look at after the run. Writing to a file can stall, so it belongs on a core that
 /// isn't realtime.
-template <RecordableSlots Inputs, RecorderOptions options = RecorderOptions{}>
-struct Recorder {
+template <CapturableSlots Inputs, CaptureOptions options = CaptureOptions{}>
+struct Capture {
     static constexpr std::size_t slot_count = SLOT_NAMES<Inputs>.size();
 
-    static_assert(slot_count > 0, "a recorder needs at least one connection");
+    static_assert(slot_count > 0, "Capture needs at least one connection");
     static_assert(is_file_name(options.file_name),
                   "file_name is a name inside the run's directory, without a /");
 
@@ -105,9 +105,9 @@ struct Recorder {
         InputSlots<Inputs> inputs;
     };
 
-    explicit Recorder(ProcessorName processor_name) : name(processor_name, this) {
+    explicit Capture(ProcessorName processor_name) : name(processor_name, this) {
         for (std::size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
-            const RecorderSlotFormat& format = slot_formats[slot_index];
+            const CaptureSlotFormat& format = slot_formats[slot_index];
             slots_[slot_index].staged_records.resize(format.chunk_records * format.record_bytes);
         }
         path_ = (run_directory() / options.file_name.c_str()).string();
@@ -122,7 +122,7 @@ struct Recorder {
     }
 
     // A destructor must not throw, so a failure to write the last records is warned.
-    ~Recorder() {
+    ~Capture() {
         bool is_complete = true;
         for (std::size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
             is_complete = write_chunk(slot_index) && is_complete;
@@ -138,10 +138,10 @@ struct Recorder {
         }
     }
 
-    Recorder(const Recorder&) = delete;
-    Recorder& operator=(const Recorder&) = delete;
-    Recorder(Recorder&&) = delete;
-    Recorder& operator=(Recorder&&) = delete;
+    Capture(const Capture&) = delete;
+    Capture& operator=(const Capture&) = delete;
+    Capture(Capture&&) = delete;
+    Capture& operator=(Capture&&) = delete;
 
     RegisteredName name;
 
@@ -165,14 +165,14 @@ private:
         u64 recorded_count = 0;
     };
 
-    static constexpr std::array<RecorderSlotFormat, slot_count> slot_formats =
-        RecorderSlotFormatsOf<Inputs>::value;
+    static constexpr std::array<CaptureSlotFormat, slot_count> slot_formats =
+        CaptureSlotFormatsOf<Inputs>::value;
 
     std::array<StagedSlot, slot_count> slots_;
     std::string path_;
     std::unique_ptr<std::FILE, FileCloser> file_;
 
-    // "x" makes fopen fail if the file exists, so a second recorder with the same file name can't
+    // "x" makes fopen fail if the file exists, so a second Capture with the same file name can't
     // overwrite the first's recording.
     [[nodiscard]] static std::unique_ptr<std::FILE, FileCloser> create_file(
         ProcessorName processor_name, const std::string& path) {
@@ -189,7 +189,7 @@ private:
     [[nodiscard]] static std::string file_description() {
         std::string description = R"({"format": "falcon_recording", "version": 2, "slots": [)";
         for (std::size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
-            const RecorderSlotFormat& format = slot_formats[slot_index];
+            const CaptureSlotFormat& format = slot_formats[slot_index];
             const char* const slot_name = SLOT_NAMES<Inputs>[slot_index].c_str();
             if (slot_index > 0) {
                 description += ", ";

@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["numpy", "matplotlib"]
 # ///
-"""Plots a file that Recorder wrote. The file describes itself: its first line is JSON that names
+"""Plots a file that Capture wrote. The file describes itself: its first line is JSON that names
 each connection (a slot) and says how its records are laid out. Chunks follow, each a u32 for the
 slot, a u32 for the number of records, then that many records of that slot. A sample's record is its
 number as a u64 and its channels' values in order as float32. An event's record is the event as it

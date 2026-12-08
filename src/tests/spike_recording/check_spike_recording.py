@@ -71,7 +71,7 @@ def main() -> None:
     recorded_spikes = set(
         zip(spikes[plot_recording.SAMPLE_NUMBER][spike_rows].tolist(), spike_channels.tolist())
     )
-    # The recorder may have stopped between a spike's sample and the spike, at either end.
+    # Capture may have stopped between a spike's sample and the spike, at either end.
     first_judged, last_judged = int(sample_numbers[1]), int(sample_numbers[-1])
     judged_spikes = {spike for spike in recorded_spikes if first_judged <= spike[0] <= last_judged}
 

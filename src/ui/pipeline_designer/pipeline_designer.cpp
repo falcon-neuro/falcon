@@ -1220,7 +1220,7 @@ private:
     }
 
     // A generator on one core, a chain on a second that fans out to an output on a third and a
-    // recorder on a fourth.
+    // Capture on a fourth.
     void add_example_pipeline(bool is_one_selected) {
         const auto add = [this](std::string_view type_name,
                                 int core_number) -> std::optional<ProcessorId> {
@@ -1238,8 +1238,8 @@ private:
         const std::optional<ProcessorId> detector = add("SpikeDetector", 1);
         const std::optional<ProcessorId> trigger = add("Trigger", 1);
         const std::optional<ProcessorId> parallel_output = add("PCIeParallelOutput", 2);
-        const std::optional<ProcessorId> recorder = add("Recorder", 3);
-        if (!generator || !detector || !trigger || !parallel_output || !recorder) {
+        const std::optional<ProcessorId> capture = add("Capture", 3);
+        if (!generator || !detector || !trigger || !parallel_output || !capture) {
             return;
         }
         graph_.connect({.processor = *generator, .port = "output"},
@@ -1249,7 +1249,7 @@ private:
         graph_.connect({.processor = *trigger, .port = "output"},
                        {.processor = *parallel_output, .port = "input"});
         graph_.connect({.processor = *trigger, .port = "output"},
-                       {.processor = *recorder, .port = "inputs"});
+                       {.processor = *capture, .port = "inputs"});
         if (is_one_selected) {
             selected_processor_ = detector;
         }
@@ -1341,7 +1341,7 @@ private:
                           "The operating system runs on the other cores ({}). It can "
                           "pause a processor there at any moment.\n\n"
                           "Everything that must be fast belongs on an isolated core. "
-                          "Slow work, like a recorder, can go on the others.",
+                          "Slow work, like recording, can go on the others.",
                           core_list_text(not_isolated));
             const std::string explanation = std::format(
                 "The operating system stays off these cores, so a processor on them "
@@ -1451,8 +1451,8 @@ private:
             render_info_icon(
                 "The operating system also runs on this core. It can pause a processor here at "
                 "any moment.\n\n"
-                "Everything that must be fast belongs on an isolated core. Slow work, like a "
-                "recorder, is fine here.");
+                "Everything that must be fast belongs on an isolated core. Slow work, like "
+                "recording, is fine here.");
         }
         render_core_sharing_line(core_number);
         ImGui::Spacing();

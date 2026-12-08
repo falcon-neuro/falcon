@@ -193,7 +193,7 @@ def test_log_panel_comes_up_with_a_run_and_spans_the_window():
         panel = designer.target("log_panel")
         bar = designer.target("bottom_bar/log")
         assert panel.bottom < bar.top
-        assert panel.left < designer.target("panel/Recorder").left
+        assert panel.left < designer.target("panel/Capture").left
         assert panel.right > designer.target("top_bar/compile").left
         designer.click("top_bar/run")
         wait_until(designer, lambda: run_state(designer) == "none", "the end of the run")

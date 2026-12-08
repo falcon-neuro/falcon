@@ -54,4 +54,4 @@ A connection without events in a second gives a line with 0. The seconds are cou
 ## Limitations
 
 - The log takes at most one line from the logger every 100 ms. With every event logged, events that come faster than that are counted and not shown one by one.
-- The logger writes no file of its own. [`Recorder`](recorder.md) writes events to a file with all their values.
+- The logger writes no file of its own. [`Capture`](capture.md) writes events to a file with all their values.

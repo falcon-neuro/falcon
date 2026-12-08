@@ -346,7 +346,7 @@ int main() {
 }
 
 // A signal and its spikes, recorded: a SignalGenerator on core 4, a SpikeDetector on core 5, and
-// on core 8, which isn't realtime, a Recorder that takes the signal as its first connection and
+// on core 8, which isn't realtime, a Capture that takes the signal as its first connection and
 // the spikes as its second.
 [[nodiscard]] inline PipelineGraph spike_recording_graph() {
     PipelineGraph graph;
@@ -354,16 +354,16 @@ int main() {
         graph, {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 4});
     const ProcessorId detector = add_named(
         graph, {.type_name = "SpikeDetector", .name = "spike_detector", .core_number = 5});
-    const ProcessorId recorder =
-        add_named(graph, {.type_name = "Recorder", .name = "recorder", .core_number = 8});
+    const ProcessorId capture =
+        add_named(graph, {.type_name = "Capture", .name = "capture", .core_number = 8});
     for (GraphCore& core : graph.cores) {
         if (core.number == 8) {
             core.is_realtime = false;
         }
     }
     connect_output_to_input(graph, generator, detector);
-    connect_output_to_slots(graph, generator, recorder, "inputs");
-    connect_output_to_slots(graph, detector, recorder, "inputs");
+    connect_output_to_slots(graph, generator, capture, "inputs");
+    connect_output_to_slots(graph, detector, capture, "inputs");
     return graph;
 }
 
@@ -790,58 +790,58 @@ inline void test_reader_reads_a_filter_written_by_hand(Failures& failures) {
 }
 
 // A pipeline of the repository, and why the reader refuses it; an empty reason for one it reads.
-inline void test_writer_writes_a_recorder_with_its_slots(Failures& failures) {
+inline void test_writer_writes_a_capture_with_its_slots(Failures& failures) {
     const PipelineGraph graph = spike_recording_graph();
     const WrittenText written = write_pipeline(graph);
     const std::string text = text_or_problem_of(written);
     expect_text_holds(
-        failures, "the recorder's declaration", text,
-        "    Recorder<Slots<Slot<\"signal_generator_output\", "
+        failures, "the capture's declaration", text,
+        "    Capture<Slots<Slot<\"signal_generator_output\", "
         "SampleBuffer<SignalGeneratorStream>>, "
         "Slot<\"spike_detector_output\", EventBuffer<Spikes<SignalGeneratorStream>, 1>>>, "
-        "{.file_name = \"recording.bin\"}> recorder{\"recorder\"};\n");
-    expect_text_holds(failures, "the recorder's call", text,
-                      "        recorder.process({.inputs = {signal_generator_output_ring_to_core8, "
+        "{.file_name = \"recording.bin\"}> capture{\"capture\"};\n");
+    expect_text_holds(failures, "the capture's call", text,
+                      "        capture.process({.inputs = {signal_generator_output_ring_to_core8, "
                       "spike_detector_output_ring_to_core8}});\n");
     expect_equal_texts(failures, "the graph that was read back", described_after_round_trip(graph),
                        described(graph));
     expect_text_holds(failures, "the graph's description", described(graph),
-                      "connection: spike_detector.output to recorder.inputs, slot 1\n");
+                      "connection: spike_detector.output to capture.inputs, slot 1\n");
 
     PipelineGraph with_nothing_connected;
-    add_named(with_nothing_connected, {.type_name = "Recorder", .name = "recorder"});
+    add_named(with_nothing_connected, {.type_name = "Capture", .name = "capture"});
     const WrittenText written_unconnected = write_pipeline(with_nothing_connected);
     const std::string unconnected_text = text_or_problem_of(written_unconnected);
     expect_text_holds(
-        failures, "a recorder with nothing connected", unconnected_text,
-        "    Recorder<Slots<>, {.file_name = \"recording.bin\"}> recorder{\"recorder\"};\n");
-    expect_text_holds(failures, "its call", unconnected_text, "        recorder.process({});\n");
+        failures, "a capture with nothing connected", unconnected_text,
+        "    Capture<Slots<>, {.file_name = \"recording.bin\"}> capture{\"capture\"};\n");
+    expect_text_holds(failures, "its call", unconnected_text, "        capture.process({});\n");
     expect_equal_texts(failures, "the unconnected graph that was read back",
                        described_after_round_trip(with_nothing_connected),
                        described(with_nothing_connected));
 }
 
 inline void test_slots_keep_their_order(Failures& failures) {
-    // The recorder's first connection comes through a ring and its second from a buffer of its
+    // The capture's first connection comes through a ring and its second from a buffer of its
     // own core, which the reader connects in the other order.
     PipelineGraph graph;
     const ProcessorId generator = add_named(
         graph, {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 4});
     const ProcessorId detector = add_named(
         graph, {.type_name = "SpikeDetector", .name = "spike_detector", .core_number = 8});
-    const ProcessorId recorder =
-        add_named(graph, {.type_name = "Recorder", .name = "recorder", .core_number = 8});
+    const ProcessorId capture =
+        add_named(graph, {.type_name = "Capture", .name = "capture", .core_number = 8});
     connect_output_to_input(graph, generator, detector);
-    connect_output_to_slots(graph, generator, recorder, "inputs");
-    connect_output_to_slots(graph, detector, recorder, "inputs");
+    connect_output_to_slots(graph, generator, capture, "inputs");
+    connect_output_to_slots(graph, detector, capture, "inputs");
     const WrittenText written = write_pipeline(graph);
-    expect_text_holds(failures, "the recorder's call", text_or_problem_of(written),
-                      "recorder.process({.inputs = {signal_generator_output_ring_to_core8, "
+    expect_text_holds(failures, "the capture's call", text_or_problem_of(written),
+                      "capture.process({.inputs = {signal_generator_output_ring_to_core8, "
                       "spike_detector_output_buffer}});");
     expect_equal_texts(failures, "the graph that was read back", described_after_round_trip(graph),
                        described(graph));
     expect_text_holds(failures, "the graph's description", described(graph),
-                      "connection: signal_generator.output to recorder.inputs, slot 0\n");
+                      "connection: signal_generator.output to capture.inputs, slot 0\n");
 }
 
 inline void test_reader_keeps_a_slot_name_of_its_own(Failures& failures) {
@@ -1101,15 +1101,15 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                             .part = ".inputs = {signal_generator_output_ring_to_core8, ",
                             .with = ".inputs = {",
                         })),
-        "the type of recorder lists 2 slots for its port inputs, and its call gives that port 1 "
+        "the type of capture lists 2 slots for its port inputs, and its call gives that port 1 "
         "connections");
     PipelineGraph with_one_slot;
     const ProcessorId lone_generator =
         add_named(with_one_slot,
                   {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 4});
-    const ProcessorId lone_recorder =
-        add_named(with_one_slot, {.type_name = "Recorder", .name = "recorder", .core_number = 8});
-    connect_output_to_slots(with_one_slot, lone_generator, lone_recorder, "inputs");
+    const ProcessorId lone_capture =
+        add_named(with_one_slot, {.type_name = "Capture", .name = "capture", .core_number = 8});
+    connect_output_to_slots(with_one_slot, lone_generator, lone_capture, "inputs");
     const WrittenText written_one_slot = write_pipeline(with_one_slot);
     expect_text_holds(
         failures, "one connection without braces for a port that takes several",
@@ -1118,7 +1118,7 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                                         .part = ".inputs = {signal_generator_output_ring_to_core8}",
                                         .with = ".inputs = signal_generator_output_ring_to_core8",
                                     })),
-        "the port inputs of a Recorder takes several connections, which its call gives it in "
+        "the port inputs of a Capture takes several connections, which its call gives it in "
         "braces");
     expect_text_holds(failures, "a list of slots that isn't written as one",
                       refusal_of_text(replaced_in(recording_code,
@@ -1126,7 +1126,7 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                                                       .part = "Slot<\"spike_detector_output\", ",
                                                       .with = "Named<\"spike_detector_output\", ",
                                                   })),
-                      "the slots of recorder's port inputs must be written as "
+                      "the slots of capture's port inputs must be written as "
                       "Slots<Slot<\"name\", Kind>, ...>");
     expect_text_holds(failures, "a slot's name with a space",
                       refusal_of_text(replaced_in(recording_code,
@@ -1136,15 +1136,15 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                                                   })),
                       "\"the spikes\" can't be a slot's name");
 
-    PipelineGraph with_two_recorders = spike_recording_graph();
-    const ProcessorId second_recorder = add_named(
-        with_two_recorders, {.type_name = "Recorder", .name = "second_recorder", .core_number = 8});
-    connect_output_to_slots(with_two_recorders, with_two_recorders.processors.front().id,
-                            second_recorder, "inputs");
-    const WrittenText written_two_recorders = write_pipeline(with_two_recorders);
+    PipelineGraph with_two_captures = spike_recording_graph();
+    const ProcessorId second_capture = add_named(
+        with_two_captures, {.type_name = "Capture", .name = "second_capture", .core_number = 8});
+    connect_output_to_slots(with_two_captures, with_two_captures.processors.front().id,
+                            second_capture, "inputs");
+    const WrittenText written_two_captures = write_pipeline(with_two_captures);
     expect_text_holds(
         failures, "one output that two slots call differently",
-        refusal_of_text(replaced_in(text_or_problem_of(written_two_recorders),
+        refusal_of_text(replaced_in(text_or_problem_of(written_two_captures),
                                     {
                                         .part = "Slot<\"signal_generator_output\", ",
                                         .with = "Slot<\"raw_signal\", ",
@@ -1310,8 +1310,8 @@ inline void test_writer_s_lines_of_each_processor_are_its_declaration_and_its_ca
                        "signal_generator: signal_generator.process\n"
                        "spike_detector: SpikeDetector\n"
                        "spike_detector: spike_detector.process\n"
-                       "recorder: Recorder\n"
-                       "recorder: recorder.process\n");
+                       "capture: Capture\n"
+                       "capture: capture.process\n");
     if (std::ranges::count(text, '\n') != static_cast<std::ptrdiff_t>(processor_names.size())) {
         failures.push_back(std::format("the text has {} lines, and {} were told of",
                                        std::ranges::count(text, '\n'), processor_names.size()));
@@ -1377,8 +1377,8 @@ inline void test_writer_s_lines_of_each_processor_are_its_declaration_and_its_ca
             .run = test_reader_reads_a_filter_written_by_hand,
         },
         {
-            .name = "writer_writes_a_recorder_with_its_slots",
-            .run = test_writer_writes_a_recorder_with_its_slots,
+            .name = "writer_writes_a_capture_with_its_slots",
+            .run = test_writer_writes_a_capture_with_its_slots,
         },
         {
             .name = "slots_keep_their_order",

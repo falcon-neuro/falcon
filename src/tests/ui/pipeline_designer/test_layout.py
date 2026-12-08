@@ -39,22 +39,22 @@ def test_reader_of_two_stands_in_the_middle_under_both():
     with Designer() as designer:
         first = designer.add_processor("EventGenerator", core=0)
         second = designer.add_processor("EventGenerator", core=0)
-        recorder = designer.add_processor("Recorder", core=0)
-        designer.connect((first, "output"), (recorder, "inputs"))
-        designer.connect((second, "output"), (recorder, "inputs"))
-        assert designer.rows(0) == [[(first, 0), (second, 1)], [(recorder, 0.5)]]
+        capture = designer.add_processor("Capture", core=0)
+        designer.connect((first, "output"), (capture, "inputs"))
+        designer.connect((second, "output"), (capture, "inputs"))
+        assert designer.rows(0) == [[(first, 0), (second, 1)], [(capture, 0.5)]]
 
 
 def test_reader_of_two_stays_under_the_first_where_the_middle_is_taken():
     with Designer() as designer:
         first = designer.add_processor("EventGenerator", core=0)
         second = designer.add_processor("EventGenerator", core=0)
-        recorder = designer.add_processor("Recorder", core=0)
+        capture = designer.add_processor("Capture", core=0)
         logger = designer.add_processor("EventLogger", core=0)
-        designer.connect((first, "output"), (recorder, "inputs"))
-        designer.connect((second, "output"), (recorder, "inputs"))
+        designer.connect((first, "output"), (capture, "inputs"))
+        designer.connect((second, "output"), (capture, "inputs"))
         designer.connect((first, "output"), (logger, "inputs"))
-        assert designer.rows(0) == [[(first, 0.5), (second, 2)], [(recorder, 0), (logger, 1)]]
+        assert designer.rows(0) == [[(first, 0.5), (second, 2)], [(capture, 0), (logger, 1)]]
 
 
 def test_unconnected_processor_stands_in_the_top_row_beside_the_chains():

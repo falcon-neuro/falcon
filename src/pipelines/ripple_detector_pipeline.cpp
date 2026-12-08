@@ -4,9 +4,9 @@
 // detector's burn-in. The filtered signal and the Ripple events are recorded, so
 // src/tests/plot_recording.py can show where in a burst each detection falls.
 #include "../core/engine.cpp"
+#include "../processors/capture.cpp"
 #include "../processors/event_logger.cpp"
 #include "../processors/iir_filter.cpp"
-#include "../processors/recorder.cpp"
 #include "../processors/ripple_detector.cpp"
 #include "../processors/signal_generator.cpp"
 
@@ -77,7 +77,7 @@ void core5() {
     EventLogger<Slots<Slot<"ripples", EventBuffer<Ripple, 1>>>> ripple_logger{"ripple_logger"};
 
     // Connections
-    // Each of these two is read on this core and also goes to the recorder's core.
+    // Each of these two is read on this core and also goes to Capture's core.
     SampleBuffer<RippleTestStream> filtered_signal_buffer{filtered_signal_ring_to_core8};
     EventBuffer<Ripple, 1> ripples_buffer{ripples_ring_to_core8};
 
@@ -96,13 +96,13 @@ void core5() {
 
 void core8() {
     // Processors
-    Recorder<Slots<Slot<"filtered_signal", SampleBuffer<RippleTestStream>>,
-                   Slot<"ripples", EventBuffer<Ripple, 1>>>,
-             {.file_name = "ripple_detector.bin"}>
-        recorder{"recorder"};
+    Capture<Slots<Slot<"filtered_signal", SampleBuffer<RippleTestStream>>,
+                  Slot<"ripples", EventBuffer<Ripple, 1>>>,
+            {.file_name = "ripple_detector.bin"}>
+        capture{"capture"};
 
     while (next_pass()) {
-        recorder.process({
+        capture.process({
             .inputs =
                 {
                     filtered_signal_ring_to_core8,
@@ -113,7 +113,7 @@ void core8() {
 }
 
 int main(int argument_count, char** arguments) {
-    // The recorder writes to a file, so its core isn't a realtime one.
+    // Capture writes to a file, so its core isn't a realtime one.
     return run_on_cores(argument_count, arguments,
                         {
                             {.core_number = 4, .entry_point = core4},
