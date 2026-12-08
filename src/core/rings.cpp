@@ -17,12 +17,14 @@
 
 // --- Passes ---
 
+namespace falcon {
 // Counts this core's passes: next_pass() starts each one. A ring remembers the pass of its last
 // read, so it is read once per pass however many processors read it.
 thread_local u64 pass_number_of_this_thread = 0;
 // Whether a ring has handed this core anything on this pass.
 thread_local bool has_received_on_this_pass = false;
 thread_local bool is_realtime_core_of_this_thread = true;  // set by run_on_cores()
+}  // namespace falcon
 
 // What a ring holds as the pass of its last read before its first one: no pass has this number.
 inline constexpr u64 NO_PASS = std::numeric_limits<u64>::max();
@@ -30,7 +32,7 @@ inline constexpr u64 NO_PASS = std::numeric_limits<u64>::max();
 // Whether a ring is read for the first time on this pass. Passes can be told apart only in a loop
 // that next_pass() runs, so in any other loop a ring given as an input ends the run.
 [[nodiscard]] bool is_first_read_on_this_pass(u64& last_read_pass, const char* ring_name) {
-    const u64 pass_number = pass_number_of_this_thread;
+    const u64 pass_number = falcon::pass_number_of_this_thread;
     if (last_read_pass == pass_number) {
         return false;
     }
@@ -58,7 +60,9 @@ struct RingDropCounter {
 // Every ring adds its counter when it is built, so none can be left out of the warnings. A linked
 // list through the counters, since rings are globals: adding to it can't throw, and an exception
 // while globals are built can't be caught.
+namespace falcon {
 inline RingDropCounter* first_ring_drop_counter = nullptr;
+}  // namespace falcon
 
 // The writer's side of a sample ring, without the slot count in its type, so an output and a
 // sample buffer can refer to rings of any size.
@@ -91,8 +95,8 @@ protected:
         : write_function_(write_function) {
         drop_counter_.ring_name = ring_name;
         drop_counter_.dropped_kind = "samples";
-        drop_counter_.next_ring = first_ring_drop_counter;
-        first_ring_drop_counter = &drop_counter_;
+        drop_counter_.next_ring = falcon::first_ring_drop_counter;
+        falcon::first_ring_drop_counter = &drop_counter_;
     }
     ~SampleRingWriterEnd() = default;
 
@@ -182,7 +186,7 @@ private:
     SampleBuffer<StreamInfoType>& reader_buffer() {
         if (is_first_read_on_this_pass(last_read_pass_, this->drop_counter_.ring_name) &&
             read(reader_buffer_)) {
-            has_received_on_this_pass = true;
+            falcon::has_received_on_this_pass = true;
         }
         return reader_buffer_;
     }
@@ -219,8 +223,8 @@ protected:
         : write_function_(write_function) {
         drop_counter_.ring_name = ring_name;
         drop_counter_.dropped_kind = "events";
-        drop_counter_.next_ring = first_ring_drop_counter;
-        first_ring_drop_counter = &drop_counter_;
+        drop_counter_.next_ring = falcon::first_ring_drop_counter;
+        falcon::first_ring_drop_counter = &drop_counter_;
     }
     ~EventRingWriterEnd() = default;
 
@@ -279,7 +283,7 @@ private:
     EventBuffer<EventType, Capacity>& reader_buffer() {
         if (is_first_read_on_this_pass(last_read_pass_, this->drop_counter_.ring_name) &&
             read(reader_buffer_)) {
-            has_received_on_this_pass = true;
+            falcon::has_received_on_this_pass = true;
         }
         return reader_buffer_;
     }
@@ -350,19 +354,19 @@ bool wait_at_start_barrier();
 // realtime waits, and a realtime core pauses: PAUSE idles it for a few dozen cycles, which cools
 // it without a measurable delay, since another core's write takes longer than that to arrive.
 [[nodiscard]] bool next_pass() {
-    if (pass_number_of_this_thread == 0) [[unlikely]] {
+    if (falcon::pass_number_of_this_thread == 0) [[unlikely]] {
         if (!wait_at_start_barrier()) {
             return false;
         }
     }
-    if (!has_received_on_this_pass) {
-        if (is_realtime_core_of_this_thread) {
+    if (!falcon::has_received_on_this_pass) {
+        if (falcon::is_realtime_core_of_this_thread) {
             _mm_pause();
         } else {
             wait_for_data();
         }
     }
-    has_received_on_this_pass = false;
-    ++pass_number_of_this_thread;
-    return is_pipeline_running;
+    falcon::has_received_on_this_pass = false;
+    ++falcon::pass_number_of_this_thread;
+    return falcon::is_pipeline_running;
 }

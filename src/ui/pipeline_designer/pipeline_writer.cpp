@@ -1179,6 +1179,13 @@ struct RingPlace {
     return std::nullopt;
 }
 
+// Why a text that isn't an identifier can't be a name, as the end of a problem's body.
+[[nodiscard]] inline std::string_view why_name_cannot_be_used(std::string_view name) {
+    return is_reserved_word(name)
+               ? "the word isn't allowed as a name"
+               : "a name holds letters, digits and _ only, and doesn't start with a digit";
+}
+
 // Why the names of the pipeline's outputs can't be written, or none if they can. A name is the
 // start of its output's buffer and rings, so it has to be one that a variable can have, and what
 // processors make of two outputs, e.g. a Recorder's file, couldn't tell two of one name apart.
@@ -1201,10 +1208,9 @@ struct RingPlace {
             if (!is_identifier(output.name)) {
                 return PipelineProblem{
                     .title = "An output's name can't be used",
-                    .body = std::format("{} is named \"{}\", which can't be an output's name: a "
-                                        "name holds letters, digits and _ only, and doesn't start "
-                                        "with a digit",
-                                        output.place, output.name),
+                    .body = std::format("{} is named \"{}\", which can't be an output's name: {}",
+                                        output.place, output.name,
+                                        why_name_cannot_be_used(output.name)),
                     .processor_name = processor.name,
                     .core_number = std::nullopt,
                 };
@@ -1285,9 +1291,8 @@ struct RingPlace {
     if (!is_identifier(processor.name)) {
         return PipelineProblem{
             .title = "A processor's name can't be used",
-            .body = std::format("\"{}\" can't be a processor's name: a name holds letters, digits "
-                                "and _ only, and doesn't start with a digit",
-                                processor.name),
+            .body = std::format("\"{}\" can't be a processor's name: {}", processor.name,
+                                why_name_cannot_be_used(processor.name)),
             .processor_name = processor.name,
             .core_number = std::nullopt,
         };

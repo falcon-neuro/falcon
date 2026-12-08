@@ -24,6 +24,11 @@ inline constexpr std::size_t BYTES_BETWEEN_CORES = 128;
 
 // --- Run state ---
 
+// Every variable of the engine's at namespace scope is in this namespace: a processor in
+// pipeline.cpp is a local variable of the user's naming, and one named like a global variable
+// shadows it, which the pipeline's build refuses (-Wshadow, -Werror).
+namespace falcon {
+
 // Every core's loop runs while it is set. Cleared by stop_pipeline() only, which also wakes the
 // cores asleep in sleep_until_or_stop().
 std::atomic<bool> is_pipeline_running = true;
@@ -31,19 +36,21 @@ std::atomic<bool> is_pipeline_running = true;
 std::mutex stop_mutex;
 std::condition_variable stop_signal;
 
+}  // namespace falcon
+
 // On a stop signal, or from a core whose processor threw.
 void stop_pipeline() noexcept {
     try {
         // Cleared under the lock, so that a sleeper can't miss it between its test of the flag
         // and its sleep.
-        const std::scoped_lock lock(stop_mutex);
-        is_pipeline_running = false;
+        const std::scoped_lock lock(falcon::stop_mutex);
+        falcon::is_pipeline_running = false;
     } catch (...) {
         // A sleeper that misses the wake-up sees the stop at the end of its sleep, a second at
         // most.
-        is_pipeline_running = false;
+        falcon::is_pipeline_running = false;
     }
-    stop_signal.notify_all();
+    falcon::stop_signal.notify_all();
 }
 
 // For an input processor that waits for something due at a time of its own, e.g. its next event:
@@ -55,8 +62,9 @@ void stop_pipeline() noexcept {
     constexpr std::chrono::seconds longest_sleep{1};
     const std::chrono::steady_clock::time_point wake_time =
         std::min(due, std::chrono::steady_clock::now() + longest_sleep);
-    std::unique_lock lock(stop_mutex);
-    stop_signal.wait_until(lock, wake_time, [] { return !is_pipeline_running.load(); });
+    std::unique_lock lock(falcon::stop_mutex);
+    falcon::stop_signal.wait_until(lock, wake_time,
+                                   [] { return !falcon::is_pipeline_running.load(); });
     return std::chrono::steady_clock::now() >= due;
 }
 
@@ -100,11 +108,13 @@ private:
 
 // The TSC and CLOCK_MONOTONIC_RAW at the start of the run. The TSC ticks at a constant rate,
 // measured against that clock over the run so far.
+namespace falcon {
 u64 run_start_tsc = 0;
 double run_start_seconds = 0;
 // Measured before any core's thread starts, so a constructor can turn a duration into TSC ticks
 // and its loop then times it without a system call.
 double tsc_ticks_per_second = 0;
+}  // namespace falcon
 
 [[nodiscard]] timespec read_clock(clockid_t clock) noexcept {
     timespec time{};
@@ -133,22 +143,22 @@ struct ClockReading {
 }
 
 void start_run_clock() {
-    run_start_tsc = __rdtsc();
-    run_start_seconds = seconds_of(read_clock(CLOCK_MONOTONIC_RAW));
+    falcon::run_start_tsc = __rdtsc();
+    falcon::run_start_seconds = seconds_of(read_clock(CLOCK_MONOTONIC_RAW));
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     const ClockReading now = read_clocks();
-    tsc_ticks_per_second =
-        static_cast<double>(now.tsc - run_start_tsc) / (now.monotonic_seconds - run_start_seconds);
+    falcon::tsc_ticks_per_second = static_cast<double>(now.tsc - falcon::run_start_tsc) /
+                                   (now.monotonic_seconds - falcon::run_start_seconds);
 }
 
 // The wall-clock time of a TSC reading taken shortly before `now`.
 [[nodiscard]] timespec wall_clock_of(u64 tsc, const ClockReading& now) noexcept {
-    const double elapsed_seconds = now.monotonic_seconds - run_start_seconds;
-    if (tsc > now.tsc || now.tsc == run_start_tsc || elapsed_seconds <= 0) {
+    const double elapsed_seconds = now.monotonic_seconds - falcon::run_start_seconds;
+    if (tsc > now.tsc || now.tsc == falcon::run_start_tsc || elapsed_seconds <= 0) {
         return now.wall_clock;
     }
     const double seconds_before = static_cast<double>(now.tsc - tsc) * elapsed_seconds /
-                                  static_cast<double>(now.tsc - run_start_tsc);
+                                  static_cast<double>(now.tsc - falcon::run_start_tsc);
     constexpr std::int64_t nanoseconds_per_second = 1'000'000'000;
     constexpr double nanoseconds_per_second_as_double = 1e9;
     const std::int64_t nanoseconds =

@@ -40,6 +40,7 @@
 
 // --- Cores ---
 
+namespace falcon {
 // Set when a constructor threw on any core, or a core's thread couldn't be started.
 std::atomic<bool> has_startup_failed = false;
 // Set when a processor threw once its core's loop had started, which ended the run.
@@ -47,21 +48,27 @@ std::atomic<bool> has_run_failed = false;
 std::latch* start_barrier = nullptr;  // created by run_on_cores()
 thread_local bool has_arrived_at_start_barrier = false;
 thread_local int core_number_of_this_thread = -1;  // set by run_on_cores()
+}  // namespace falcon
 
 // --- Processor names ---
 
+namespace falcon {
 // The names of the processors that exist, touched only while processors are built or destroyed.
 std::mutex registered_names_mutex;
 std::vector<std::string_view> registered_names;
+}  // namespace falcon
 
 // The processors that exist, each with the core whose thread built it. Guarded by
-// registered_names_mutex.
+// falcon::registered_names_mutex.
 struct BuiltProcessor {
     std::string_view name;
     int core_number = -1;
     bool is_needing_its_own_core = false;
 };
+
+namespace falcon {
 std::vector<BuiltProcessor> built_processors;
+}  // namespace falcon
 
 // A processor's `name` member. While it exists, no other processor can take the name, so every
 // line names one processor. It can't be copied, since a copy would register the name again.
@@ -75,26 +82,26 @@ public:
     template <typename ProcessorType>
     RegisteredName(ProcessorName name, ProcessorType* /*processor*/) : name_(name) {
         const std::string_view text = name.c_str();
-        const std::scoped_lock lock(registered_names_mutex);
-        if (std::ranges::contains(registered_names, text)) {
+        const std::scoped_lock lock(falcon::registered_names_mutex);
+        if (std::ranges::contains(falcon::registered_names, text)) {
             throw std::runtime_error(std::format("two processors are named {}", text));
         }
-        registered_names.push_back(text);
+        falcon::registered_names.push_back(text);
         // A processor built outside a core's thread, e.g. in a test, belongs to no core.
-        if (core_number_of_this_thread >= 0) {
-            built_processors.push_back({
+        if (falcon::core_number_of_this_thread >= 0) {
+            falcon::built_processors.push_back({
                 .name = text,
-                .core_number = core_number_of_this_thread,
+                .core_number = falcon::core_number_of_this_thread,
                 .is_needing_its_own_core = std::derived_from<ProcessorType, NeedsItsOwnCore>,
             });
         }
     }
 
     ~RegisteredName() {
-        const std::scoped_lock lock(registered_names_mutex);
+        const std::scoped_lock lock(falcon::registered_names_mutex);
         const std::string_view text = name_.c_str();
-        std::erase(registered_names, text);
-        std::erase_if(built_processors,
+        std::erase(falcon::registered_names, text);
+        std::erase_if(falcon::built_processors,
                       [text](const BuiltProcessor& processor) { return processor.name == text; });
     }
 
@@ -268,7 +275,9 @@ void take_owner_as_file_identity(const RunOwner& owner) {
 
 // Set by run_on_cores() before any core's thread starts, so every constructor and destructor may
 // use it.
+namespace falcon {
 std::filesystem::path run_directory_path;
+}  // namespace falcon
 
 // A file option is a name inside the run's directory, so it can't lead out of it.
 [[nodiscard]] constexpr bool is_file_name(const Str& text) {
@@ -278,10 +287,10 @@ std::filesystem::path run_directory_path;
 
 // Where a processor writes its files; a file option is a name inside it.
 [[nodiscard]] const std::filesystem::path& run_directory() {
-    if (run_directory_path.empty()) {
+    if (falcon::run_directory_path.empty()) {
         throw std::logic_error("run_directory() is valid only once run_on_cores() has made it");
     }
-    return run_directory_path;
+    return falcon::run_directory_path;
 }
 
 // --- Reporting ---
@@ -292,13 +301,13 @@ void warn_of_processors_without_their_own_core() noexcept {
     try {
         std::vector<std::string> warnings;
         {
-            const std::scoped_lock lock(registered_names_mutex);
-            for (const BuiltProcessor& processor : built_processors) {
+            const std::scoped_lock lock(falcon::registered_names_mutex);
+            for (const BuiltProcessor& processor : falcon::built_processors) {
                 if (!processor.is_needing_its_own_core) {
                     continue;
                 }
-                const auto processor_count_of_its_core =
-                    std::ranges::count_if(built_processors, [&](const BuiltProcessor& other) {
+                const auto processor_count_of_its_core = std::ranges::count_if(
+                    falcon::built_processors, [&](const BuiltProcessor& other) {
                         return other.core_number == processor.core_number;
                     });
                 if (processor_count_of_its_core > 1) {
@@ -319,7 +328,7 @@ void warn_of_processors_without_their_own_core() noexcept {
 
 // Main thread only.
 void report_ring_drops() noexcept {
-    for (RingDropCounter* drop_counter = first_ring_drop_counter; drop_counter != nullptr;
+    for (RingDropCounter* drop_counter = falcon::first_ring_drop_counter; drop_counter != nullptr;
          drop_counter = drop_counter->next_ring) {
         const u64 dropped_count = drop_counter->dropped_count.load(std::memory_order_relaxed);
         if (dropped_count > drop_counter->reported_count) {
@@ -335,7 +344,7 @@ void report_ring_drops() noexcept {
 void report_everything(std::span<MessageChannelReader> readers) noexcept {
     report_messages(readers);
     report_ring_drops();
-    logger.flush();
+    falcon::logger.flush();
 }
 
 // --- Start and stop ---
@@ -348,19 +357,20 @@ void report_everything(std::span<MessageChannelReader> readers) noexcept {
 bool wait_at_start_barrier() {
     // A core's function may have called this itself in front of its loop, and the barrier counts
     // each core once.
-    if (has_arrived_at_start_barrier) {
-        return !has_startup_failed;
+    if (falcon::has_arrived_at_start_barrier) {
+        return !falcon::has_startup_failed;
     }
     cpu_set_t set;
     CPU_ZERO(&set);
-    CPU_SET(static_cast<std::size_t>(core_number_of_this_thread), &set);
+    CPU_SET(static_cast<std::size_t>(falcon::core_number_of_this_thread), &set);
     if (pthread_setaffinity_np(pthread_self(), sizeof(set), &set) != 0) {
-        throw std::runtime_error(std::format("can't pin to CPU {}", core_number_of_this_thread));
+        throw std::runtime_error(
+            std::format("can't pin to CPU {}", falcon::core_number_of_this_thread));
     }
-    has_arrived_at_start_barrier = true;
-    start_barrier->arrive_and_wait();
-    is_in_loop_of_this_thread = !has_startup_failed;
-    return !has_startup_failed;
+    falcon::has_arrived_at_start_barrier = true;
+    falcon::start_barrier->arrive_and_wait();
+    falcon::is_in_loop_of_this_thread = !falcon::has_startup_failed;
+    return !falcon::has_startup_failed;
 }
 
 struct CoreThread {
@@ -380,18 +390,19 @@ sigset_t stop_signals() {
     return signals;
 }
 
-// Waits for a stop signal while the cores run, then clears `is_pipeline_running`, reporting the
-// cores' messages and the rings' drops at every wake-up. The timeout ends the wait when
-// `is_pipeline_running` was cleared without a signal (a processor threw). Says once that the
-// pipeline is running, at the first wake-up after every core has passed the start barrier.
+// Waits for a stop signal while the cores run, then clears `falcon::is_pipeline_running`, reporting
+// the cores' messages and the rings' drops at every wake-up. The timeout ends the wait when
+// `falcon::is_pipeline_running` was cleared without a signal (a processor threw). Says once that
+// the pipeline is running, at the first wake-up after every core has passed the start barrier.
 void wait_for_stop_signal(const sigset_t& signals, std::span<MessageChannelReader> readers) {
     bool is_running_reported = false;
-    while (is_pipeline_running) {
+    while (falcon::is_pipeline_running) {
         // Also how often a flood of one kind of message gets a line, since a kind sends its next
         // record only once the main thread has taken the previous one.
         const timespec timeout{.tv_sec = 0, .tv_nsec = 100'000'000};
         const int signal_number = sigtimedwait(&signals, nullptr, &timeout);
-        if (!is_running_reported && start_barrier->try_wait() && !has_startup_failed) {
+        if (!is_running_reported && falcon::start_barrier->try_wait() &&
+            !falcon::has_startup_failed) {
             warn_of_processors_without_their_own_core();
             log_engine(MessageType::Log, PIPELINE_IS_RUNNING_LINE);
             is_running_reported = true;
@@ -413,8 +424,8 @@ void wait_for_stop_signal(const sigset_t& signals, std::span<MessageChannelReade
         start_run_clock();
         const RunArguments run_arguments = read_run_arguments(command_line);
         take_owner_as_file_identity(find_run_owner());
-        run_directory_path = make_run_directory(run_arguments);
-        logger.open(run_directory_path / "falcon.log");
+        falcon::run_directory_path = make_run_directory(run_arguments);
+        falcon::logger.open(falcon::run_directory_path / "falcon.log");
         for (std::size_t core_index = 0; core_index < core_count; ++core_index) {
             channels.push_back(std::make_unique<MessageChannel>());
         }
@@ -429,14 +440,14 @@ void wait_for_stop_signal(const sigset_t& signals, std::span<MessageChannelReade
 
 // A processor threw: a constructor, so the graph doesn't start, or in the loop, which ends the run.
 void end_run_after_core_failure() noexcept {
-    if (has_arrived_at_start_barrier) {
-        has_run_failed = true;
+    if (falcon::has_arrived_at_start_barrier) {
+        falcon::has_run_failed = true;
     } else {
-        has_startup_failed = true;
+        falcon::has_startup_failed = true;
     }
     stop_pipeline();
-    if (!has_arrived_at_start_barrier) {
-        start_barrier->count_down();  // release the cores waiting at the barrier
+    if (!falcon::has_arrived_at_start_barrier) {
+        falcon::start_barrier->count_down();  // release the cores waiting at the barrier
     }
 }
 
@@ -480,11 +491,12 @@ int run_on_cores(int argument_count, char** arguments,
                    channels)) {
         return 1;
     }
-    log_engine(MessageType::Log, "the run starts, writing into {}", run_directory_path.c_str());
+    log_engine(MessageType::Log, "the run starts, writing into {}",
+               falcon::run_directory_path.c_str());
 
     std::vector<MessageChannelReader> readers;
     std::latch latch(static_cast<std::ptrdiff_t>(core_threads.size()));
-    start_barrier = &latch;
+    falcon::start_barrier = &latch;
 
     std::vector<std::thread> threads;
     try {
@@ -495,9 +507,9 @@ int run_on_cores(int argument_count, char** arguments,
             readers.push_back({.channel = channel, .core_number = core_thread.core_number});
             threads.emplace_back([core_thread, channel] {
                 try {
-                    core_number_of_this_thread = core_thread.core_number;
-                    is_realtime_core_of_this_thread = core_thread.is_realtime;
-                    message_channel_of_this_thread = channel;
+                    falcon::core_number_of_this_thread = core_thread.core_number;
+                    falcon::is_realtime_core_of_this_thread = core_thread.is_realtime;
+                    falcon::message_channel_of_this_thread = channel;
                     // Denormals, e.g. a filter's state on a flat channel, are far slower.
                     _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
                     // Written out, not _MM_SET_DENORMALS_ZERO_MODE: GCC's macro of that name mixes
@@ -522,9 +534,9 @@ int run_on_cores(int argument_count, char** arguments,
         }
     } catch (const std::exception& error) {
         // A core's thread couldn't be started. Count down once for every core that never started,
-        // so the started ones pass the start barrier, see has_startup_failed and return.
+        // so the started ones pass the start barrier, see falcon::has_startup_failed and return.
         log_engine(MessageType::Error, "can't start a core's thread: {}", error.what());
-        has_startup_failed = true;
+        falcon::has_startup_failed = true;
         stop_pipeline();
         for (std::size_t missing = threads.size(); missing < core_threads.size(); ++missing) {
             latch.count_down();
@@ -537,13 +549,13 @@ int run_on_cores(int argument_count, char** arguments,
     }
     // What the loops raised after the last poll.
     report_everything(readers);
-    if (has_startup_failed) {
+    if (falcon::has_startup_failed) {
         log_engine(MessageType::Error, "the pipeline didn't start");
-    } else if (has_run_failed) {
+    } else if (falcon::has_run_failed) {
         log_engine(MessageType::Error, "the run ended because a processor failed");
     } else {
         log_engine(MessageType::Log, "the run ended");
     }
-    logger.close();
-    return (has_startup_failed || has_run_failed) ? 1 : 0;
+    falcon::logger.close();
+    return (falcon::has_startup_failed || falcon::has_run_failed) ? 1 : 0;
 }

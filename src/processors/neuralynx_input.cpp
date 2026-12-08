@@ -142,8 +142,9 @@ struct NeuralynxInput : NeedsItsOwnCore {
 
     explicit NeuralynxInput(ProcessorName processor_name) : name(processor_name, this) {
         constexpr double milliseconds_per_second = 1000;
-        no_data_warning_ticks_ = static_cast<u64>(options.no_data_warning_milliseconds /
-                                                  milliseconds_per_second * tsc_ticks_per_second);
+        no_data_warning_ticks_ =
+            static_cast<u64>(options.no_data_warning_milliseconds / milliseconds_per_second *
+                             falcon::tsc_ticks_per_second);
         warn_about_interrupt_batching(name);
         socket_.open_and_listen(name);
         log(name, "listening on {}:{} for the acquisition system's records",

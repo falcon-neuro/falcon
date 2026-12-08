@@ -30,10 +30,162 @@ inline constexpr std::string_view IDENTIFIER_CHARACTERS =
     return IDENTIFIER_CHARACTERS.contains(character);
 }
 
+// The words of the language that pipeline.cpp is written in, which can't be a variable's name:
+// its keywords, and the words it takes in place of operators, e.g. and for &&.
+inline constexpr auto RESERVED_WORDS = std::to_array<std::string_view>({
+    "alignas",
+    "alignof",
+    "and",
+    "and_eq",
+    "asm",
+    "auto",
+    "bitand",
+    "bitor",
+    "bool",
+    "break",
+    "case",
+    "catch",
+    "char",
+    "char8_t",
+    "char16_t",
+    "char32_t",
+    "class",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "compl",
+    "concept",
+    "const",
+    "const_cast",
+    "consteval",
+    "constexpr",
+    "constinit",
+    "continue",
+    "contract_assert",
+    "decltype",
+    "default",
+    "delete",
+    "do",
+    "double",
+    "dynamic_cast",
+    "else",
+    "enum",
+    "explicit",
+    "export",
+    "extern",
+    "false",
+    "float",
+    "for",
+    "friend",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "mutable",
+    "namespace",
+    "new",
+    "noexcept",
+    "not",
+    "not_eq",
+    "nullptr",
+    "operator",
+    "or",
+    "or_eq",
+    "private",
+    "protected",
+    "public",
+    "register",
+    "reinterpret_cast",
+    "requires",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "static_assert",
+    "static_cast",
+    "struct",
+    "switch",
+    "template",
+    "this",
+    "thread_local",
+    "throw",
+    "true",
+    "try",
+    "typedef",
+    "typeid",
+    "typename",
+    "union",
+    "unsigned",
+    "using",
+    "virtual",
+    "void",
+    "volatile",
+    "wchar_t",
+    "while",
+    "xor",
+    "xor_eq",
+});
+
+// Whether a name is one that the language keeps for itself: one of its words, or one that holds
+// __ or starts with _ and a capital, which its compilers and libraries may use for their own.
+[[nodiscard]] inline bool is_reserved_word(std::string_view text) {
+    const bool is_kept_for_compilers =
+        text.contains("__") ||
+        (text.size() >= 2 && text.front() == '_' && text[1] >= 'A' && text[1] <= 'Z');
+    return is_kept_for_compilers || std::ranges::contains(RESERVED_WORDS, text);
+}
+
+// Why a text can't be a name in pipeline.cpp: a processor's, an output's.
+enum class NameRefusal : std::uint8_t {
+    None,
+    Empty,
+    StartsWithDigit,
+    OtherCharacter,  // one that isn't a letter, a digit or _
+    ReservedWord,    // see is_reserved_word()
+    Taken,           // another processor has it, which only a processor's name is refused for
+};
+
+// Why a text can't be a variable's name in pipeline.cpp, or NameRefusal::None if it can.
+[[nodiscard]] inline NameRefusal refusal_of_name(std::string_view text) {
+    if (text.empty()) {
+        return NameRefusal::Empty;
+    }
+    if (text.front() >= '0' && text.front() <= '9') {
+        return NameRefusal::StartsWithDigit;
+    }
+    if (!std::ranges::all_of(text, is_identifier_character)) {
+        return NameRefusal::OtherCharacter;
+    }
+    if (is_reserved_word(text)) {
+        return NameRefusal::ReservedWord;
+    }
+    return NameRefusal::None;
+}
+
 // Whether a text can be a variable's name in pipeline.cpp.
 [[nodiscard]] inline bool is_identifier(std::string_view text) {
-    return !text.empty() && (text.front() < '0' || text.front() > '9') &&
-           std::ranges::all_of(text, is_identifier_character);
+    return refusal_of_name(text) == NameRefusal::None;
+}
+
+// Why a name is refused, for the user, in one sentence. Empty for NameRefusal::None.
+[[nodiscard]] inline std::string refusal_text(NameRefusal refusal, std::string_view name) {
+    switch (refusal) {
+        case NameRefusal::Empty:
+            return "A name can't be empty.";
+        case NameRefusal::StartsWithDigit:
+            return "A name can't start with a digit.";
+        case NameRefusal::OtherCharacter:
+            return "A name holds letters, digits and _ only.";
+        case NameRefusal::ReservedWord:
+            return std::format("\"{}\" can't be a name.", name);
+        case NameRefusal::Taken:
+            return "Another processor has this name.";
+        case NameRefusal::None:
+            break;
+    }
+    return {};
 }
 
 // The number that a text is, or none when the text is anything but one plain number.
@@ -265,6 +417,32 @@ public:
             return renamed.output.processor == processor_id;
         });
         processors.erase(processor);
+        return true;
+    }
+
+    // Why a text can't be this processor's name, or NameRefusal::None if it can.
+    [[nodiscard]] NameRefusal refusal_of_processor_name(ProcessorId processor_id,
+                                                        std::string_view candidate) const {
+        const NameRefusal refusal = refusal_of_name(candidate);
+        if (refusal != NameRefusal::None) {
+            return refusal;
+        }
+        const bool is_name_of_another_processor = std::ranges::any_of(
+            processors, [processor_id, candidate](const GraphProcessor& processor) {
+                return processor.id != processor_id && processor.name == candidate;
+            });
+        return is_name_of_another_processor ? NameRefusal::Taken : NameRefusal::None;
+    }
+
+    // Gives a processor a new name. A name that refusal_of_processor_name() refuses isn't given:
+    // the processor keeps its name. Returns whether the processor has the given name now.
+    bool rename_processor(ProcessorId processor_id, std::string_view processor_name) {
+        GraphProcessor* processor = find_processor(processor_id);
+        if (processor == nullptr ||
+            refusal_of_processor_name(processor_id, processor_name) != NameRefusal::None) {
+            return false;
+        }
+        processor->name = processor_name;
         return true;
     }
 

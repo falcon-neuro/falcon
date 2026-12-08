@@ -102,7 +102,7 @@ struct Out<SampleBuffer<StreamInfoType>> {
     // Runs when the producer's call returns, so a sample for another core leaves right after its
     // producer, with no call in pipeline.cpp to forget or misplace.
     ~Out() {
-        if (first_ring_ == nullptr || is_failing_of_this_thread) {
+        if (first_ring_ == nullptr || falcon::is_failing_of_this_thread) {
             return;
         }
         if (is_ring_slot_) {
@@ -180,7 +180,7 @@ struct Out<EventBuffer<EventType, Capacity>> {
     // Runs when the producer's call returns, so events for another core leave right after their
     // producer, with no call in pipeline.cpp to forget or misplace.
     ~Out() {
-        if (first_ring_ == nullptr || buffer_.count_ == 0 || is_failing_of_this_thread) {
+        if (first_ring_ == nullptr || buffer_.count_ == 0 || falcon::is_failing_of_this_thread) {
             return;
         }
         if (is_ring_buffer_) {
@@ -261,7 +261,7 @@ struct Out<StateValue<StateType, initial_value>> {
             *plain_value_ = value_;
             return;
         }
-        if (is_failing_of_this_thread) {
+        if (falcon::is_failing_of_this_thread) {
             return;
         }
         if (!is_bitwise_equal(value_, previous_value_)) {

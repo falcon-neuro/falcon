@@ -26,9 +26,11 @@
 
 // The logger, and how a processor's warn(), log() and fail() reach it.
 
+namespace falcon {
 // Set once the core's loop may start: from then on, its messages go through its message channel
 // instead of straight to the logger.
 thread_local bool is_in_loop_of_this_thread = false;
+}  // namespace falcon
 
 // --- Logger ---
 
@@ -237,7 +239,9 @@ private:
     }
 };
 
+namespace falcon {
 inline Logger logger;
+}  // namespace falcon
 
 // A line written at once, from outside any loop, under the name of what it is about: a ring, or
 // the engine itself.
@@ -245,7 +249,7 @@ template <typename... Arguments>
 void log_as(MessageType type, const char* source_name, std::format_string<Arguments...> format,
             Arguments&&... arguments) noexcept {
     try {
-        logger.write_now(
+        falcon::logger.write_now(
             type, source_name,
             std::vformat(mark_arguments(format.get()), std::make_format_args(arguments...)));
     } catch (...) {
@@ -487,7 +491,9 @@ struct MessageChannel {
 // A kind has at most one record in the ring, so a ring with a slot for every kind can't fill.
 static_assert(MessageChannel::record_count >= MessageChannel::kind_capacity);
 
+namespace falcon {
 thread_local MessageChannel* message_channel_of_this_thread = nullptr;  // set by run_on_cores()
+}  // namespace falcon
 
 // nullptr if the core already has as many kinds as it holds.
 [[nodiscard]] MessageKind* find_message_kind(MessageChannel& channel, MessageType type,
@@ -566,11 +572,11 @@ void send_message(MessageType type, ProcessorName name, std::string_view format,
                   const Arguments&... arguments) noexcept {
     static_assert(MESSAGE_ARGUMENTS_FIXED_SIZE<Arguments...> <= MESSAGE_ARGUMENTS_CAPACITY,
                   "a message's arguments take at most 256 bytes");
-    MessageChannel* const channel = message_channel_of_this_thread;
+    MessageChannel* const channel = falcon::message_channel_of_this_thread;
     // While an exception unwinds the core's function, its processors' destructors are teardown
-    // already, though is_pipeline_running is cleared only once they are done.
-    const bool is_in_loop = channel != nullptr && is_in_loop_of_this_thread &&
-                            is_pipeline_running.load(std::memory_order_relaxed) &&
+    // already, though falcon::is_pipeline_running is cleared only once they are done.
+    const bool is_in_loop = channel != nullptr && falcon::is_in_loop_of_this_thread &&
+                            falcon::is_pipeline_running.load(std::memory_order_relaxed) &&
                             std::uncaught_exceptions() == 0;
     if (is_in_loop) {
         send_through_channel(*channel, type, name, format, arguments...);
@@ -578,7 +584,7 @@ void send_message(MessageType type, ProcessorName name, std::string_view format,
     }
     // Outside a loop (setup, teardown, or a thread that runs none), waiting is allowed.
     try {
-        logger.write_now(type, name.c_str(), format_values(format, arguments...));
+        falcon::logger.write_now(type, name.c_str(), format_values(format, arguments...));
     } catch (...) {
         std::fputs("falcon: a line couldn't be logged\n", stderr);
     }
@@ -607,9 +613,11 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+namespace falcon {
 // Set by fail() before it throws. While the exception unwinds a process() call, its outputs are
 // destroyed like after a normal return, and must not hand a half-written sample to another core.
 thread_local bool is_failing_of_this_thread = false;
+}  // namespace falcon
 
 // Ends the run: the core's thread catches the exception, every loop stops and every destructor
 // runs. Cold and never inlined, as warn() is. It logs its line itself, before it throws: the
@@ -618,9 +626,9 @@ template <MessageArgument... Arguments>
 [[noreturn, gnu::cold, gnu::noinline]] void fail(
     ProcessorName name, std::format_string<FormattedAs<Arguments>...> format,
     Arguments... arguments) {
-    is_failing_of_this_thread = true;
+    falcon::is_failing_of_this_thread = true;
     const std::string text = format_values(format.get(), arguments...);
-    logger.write_now(MessageType::Error, name.c_str(), text);
+    falcon::logger.write_now(MessageType::Error, name.c_str(), text);
     throw ProcessorFailure(std::format("{}: {}", name.c_str(), replace_argument_marks(text, {})));
 }
 
@@ -728,7 +736,8 @@ void report_messages(std::span<MessageChannelReader> readers) noexcept {
                        std::tie(second.wall_clock.tv_sec, second.wall_clock.tv_nsec);
             });
         for (const PolledLine& line : polled_lines) {
-            logger.write(line.type, line.source_name, line.text, line.count, line.wall_clock);
+            falcon::logger.write(line.type, line.source_name, line.text, line.count,
+                                 line.wall_clock);
         }
         for (MessageChannelReader& reader : readers) {
             report_message_drops(reader);

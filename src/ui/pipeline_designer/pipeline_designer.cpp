@@ -433,6 +433,14 @@ private:
     std::optional<ProcessorId> processor_to_remove_;
     // The processor whose block was clicked last, whose options the panel at the right edits.
     std::optional<ProcessorId> selected_processor_;
+    // A name's field in the options panel whose text, while it is being typed, can't be the name,
+    // and why.
+    struct RefusedTypedName {
+        std::string field;  // e.g. "3/name" for processor 3's, "3/output/output" for an output's
+        NameRefusal refusal = NameRefusal::None;
+        std::string text;
+    };
+    std::optional<RefusedTypedName> refused_typed_name_;
     // Whether, in this frame, the mouse is over the picked port or over one that fits it: the
     // ports whose row handles a click itself while a port is picked.
     bool is_mouse_over_picked_or_fitting_port_ = false;
@@ -2035,9 +2043,7 @@ private:
             selected_processor_.reset();
         }
         name_last_item_for_ui_driver({"options_panel", "close"});
-        ImGui::PushStyleColor(ImGuiCol_Text, faint_colour);
-        ImGui::TextUnformatted(processor->name.c_str());
-        ImGui::PopStyleColor();
+        render_processor_name_field(processor->id);
         render_panel_divider();
 
         if (processor->type->options.empty()) {
@@ -2110,10 +2116,101 @@ private:
         render_panel_note(note);
     }
 
+    // What the UI driver calls a reason for refusing a name.
+    [[nodiscard]] static std::string_view driver_name_of(NameRefusal refusal) {
+        switch (refusal) {
+            case NameRefusal::Empty:
+                return "empty";
+            case NameRefusal::StartsWithDigit:
+                return "starts_with_digit";
+            case NameRefusal::OtherCharacter:
+                return "other_character";
+            case NameRefusal::ReservedWord:
+                return "reserved_word";
+            case NameRefusal::Taken:
+                return "taken";
+            case NameRefusal::None:
+                break;
+        }
+        return "none";
+    }
+
+    // Called right after a name's field: remembers why the text just typed in it can't be the
+    // name, and forgets it once the text can be, or once the field isn't being edited, when
+    // ImGui shows the name again. field tells the panel's name fields apart.
+    void check_typed_name(const std::string& field, bool is_changed, NameRefusal refusal,
+                          std::string_view typed_name) {
+        if (is_changed) {
+            if (refusal == NameRefusal::None) {
+                forget_refused_typed_name(field);
+            } else {
+                refused_typed_name_ = RefusedTypedName{
+                    .field = field,
+                    .refusal = refusal,
+                    .text = std::string(typed_name),
+                };
+            }
+        }
+        if (!ImGui::IsItemActive()) {
+            forget_refused_typed_name(field);
+        }
+    }
+
+    void forget_refused_typed_name(const std::string& field) {
+        if (refused_typed_name_.has_value() && refused_typed_name_->field == field) {
+            refused_typed_name_.reset();
+        }
+    }
+
+    // Under a name's field, the line that says why the text being typed in it can't be the name.
+    // Returns what the UI driver calls that reason, or none while the field has no such line.
+    std::optional<std::string_view> render_name_refusal(const std::string& field) {
+        if (!refused_typed_name_.has_value() || refused_typed_name_->field != field) {
+            return std::nullopt;
+        }
+        const std::string text =
+            refusal_text(refused_typed_name_->refusal, refused_typed_name_->text);
+        ImGui::PushTextWrapPos(0.0f);
+        render_styled_text(text.c_str(), PANEL_NOTE_SIZE, FontStyle::Regular, warning_colour);
+        ImGui::PopTextWrapPos();
+        return driver_name_of(refused_typed_name_->refusal);
+    }
+
+    // In the head of the options panel, the processor's name, in a field that takes the
+    // characters of a name only. Each change of the text is checked: a name that can be one
+    // becomes the processor's at once, and one that can't is refused with a line under the field
+    // that says why, while it is typed.
+    void render_processor_name_field(ProcessorId processor_id) {
+        const GraphProcessor* processor = graph_.find_processor(processor_id);
+        if (processor == nullptr) {
+            return;
+        }
+        const std::string field = std::format("{}/name", processor_id);
+        ImGui::Dummy(ImVec2(0.0f, gap_under_section_title));
+        ImGui::TextUnformatted("Name");
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, input_colour);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, input_hovered_colour);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, input_active_colour);
+        std::string typed_name = processor->name;
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        const bool is_changed =
+            render_filtered_field("##processor_name", typed_name, IDENTIFIER_CHARACTERS);
+        const NameRefusal refusal = graph_.refusal_of_processor_name(processor_id, typed_name);
+        if (is_changed) {
+            graph_.rename_processor(processor_id, typed_name);
+        }
+        check_typed_name(field, is_changed, refusal, typed_name);
+        name_last_item_for_ui_driver({"options_panel", "processor_name"});
+        ImGui::PopStyleColor(3);
+        if (const std::optional<std::string_view> reason = render_name_refusal(field)) {
+            name_last_item_for_ui_driver({"options_panel", "processor_name_refused", *reason});
+        }
+    }
+
     // In the options panel, the name of what each of the processor's outputs gives, in a field
     // that takes the characters of a name only. What is typed becomes the name as soon as it can
-    // be one; until then, e.g. while the field is empty, the name stays what it was. A name of
-    // the user's has a button that puts the output's own back.
+    // be one; until then, e.g. while the field is empty, the name stays what it was and a line
+    // under the field says why. A name of the user's has a button that puts the output's own back.
     void render_output_names(const GraphProcessor& processor) {
         render_panel_divider();
         render_panel_section_title("Outputs");
@@ -2132,14 +2229,22 @@ private:
             const OutputReference output{.processor = processor.id, .port = port.name};
             ImGui::PushID(port.name);
             ImGui::TextUnformatted(port.name);
+            const std::string field = std::format("{}/output/{}", processor.id, port.name);
             std::string typed_name = graph_.name_of_output(output);
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (render_filtered_field("##name", typed_name, IDENTIFIER_CHARACTERS) &&
-                is_identifier(typed_name)) {
+            const bool is_changed =
+                render_filtered_field("##name", typed_name, IDENTIFIER_CHARACTERS);
+            const NameRefusal refusal = refusal_of_name(typed_name);
+            if (is_changed && refusal == NameRefusal::None) {
                 graph_.rename_output(output, typed_name);
             }
+            check_typed_name(field, is_changed, refusal, typed_name);
             name_last_item_for_ui_driver({"options_panel", "output_name", port.name});
             render_panel_note("Label for this output in recordings and logs.");
+            if (const std::optional<std::string_view> reason = render_name_refusal(field)) {
+                name_last_item_for_ui_driver(
+                    {"options_panel", "output_name_refused", port.name, *reason});
+            }
             if (graph_.is_output_name_shared(output)) {
                 ImGui::PushTextWrapPos(0.0f);
                 render_styled_text(
