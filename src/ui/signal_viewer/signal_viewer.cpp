@@ -1,3 +1,5 @@
+// Legacy viewer of one Neuropixels probe, kept for reference only: nothing builds it.
+/*
 #pragma once
 #include <algorithm>
 #include <array>
@@ -112,3 +114,4 @@ public:
                    (static_cast<float>(channel_count) * row_pitch) - (row_pitch - row_height)));
     }
 };
+*/
