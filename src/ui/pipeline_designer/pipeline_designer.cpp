@@ -30,6 +30,7 @@
 #include "../common/remembered_values.cpp"
 #include "../common/shadow.cpp"
 #include "../machine_setup/machine_setup.cpp"
+#include "../signal_viewer/live_viewer.cpp"
 #include "../ui_driver/ui_driver_targets.cpp"
 #include "all_processors.cpp"
 #include "build_problems.cpp"
@@ -121,6 +122,27 @@ public:
         take_new_run_lines();
         const float row_gap = ImGui::GetStyle().ItemSpacing.y;
         const float bar_height = ImGui::GetFrameHeight() + (2.0f * bar_vertical_padding);
+
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padding, padding));
+        render_top_bar(pipeline_state, ImVec2(whole_space.x, bar_height));
+        if (is_viewer_shown_) {
+            live_viewer_.render(ImVec2(whole_space.x, whole_space.y - bar_height - row_gap),
+                                directory_, is_run_on(pipeline_state.run));
+        } else {
+            render_below_top_bar(whole_space, bar_height, build_outcome);
+        }
+        ImGui::PopStyleVar();
+        remove_requested_processor();
+        keep_pipeline_if_changed();
+        remember_panel_sizes();
+        hand_state_to_ui_driver(build_outcome, pipeline_state);
+    }
+
+private:
+    // The designer itself: its panels, its cores and its bottom bar.
+    void render_below_top_bar(ImVec2 whole_space, float bar_height,
+                              const BuildOutcome& build_outcome) {
+        const float row_gap = ImGui::GetStyle().ItemSpacing.y;
         const float height_between_bars = whole_space.y - (2.0f * (bar_height + row_gap));
         // The Log panel leaves the cores' area a height worth working in, also in a low window.
         const float log_panel_frame = row_gap + panel_edge_width;
@@ -154,8 +176,6 @@ public:
         const float right_panel_width_now =
             is_right_panel_shown ? right_panel_width_ + panel_edge_width : 0.0f;
 
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padding, padding));
-        render_top_bar(pipeline_state, ImVec2(whole_space.x, bar_height));
         ImGui::PushStyleColor(ImGuiCol_ChildBg, SIDE_PANEL_COLOUR);
         // ImGui's flags are signed ints by its API
         // NOLINTNEXTLINE(bugprone-signed-bitwise)
@@ -237,14 +257,8 @@ public:
             render_log_panel(ImVec2(whole_space.x, log_panel_height_));
         }
         render_bottom_bar(ImVec2(whole_space.x, bar_height));
-        ImGui::PopStyleVar();
-        remove_requested_processor();
-        keep_pipeline_if_changed();
-        remember_panel_sizes();
-        hand_state_to_ui_driver(build_outcome, pipeline_state);
     }
 
-private:
     static constexpr float processors_panel_width = 300.0f;
     static constexpr float narrowest_right_panel = 240.0f;
     static constexpr float narrowest_cores_area = 300.0f;
@@ -413,6 +427,9 @@ private:
     // The text that is being compiled, which becomes the compiled one if that goes well.
     std::string text_being_compiled_;
     PipelineRun run_;
+    // The viewer, shown in place of the designer below the top bar while this is set.
+    bool is_viewer_shown_ = false;
+    LiveViewer live_viewer_;
     // What the pipeline's program wrote in its last run, the latest lines of it.
     std::deque<std::string> run_lines_;
     // The Log panel, at the bottom, which shows those lines. The user changes its height by
@@ -671,6 +688,20 @@ private:
         ImGui::TextUnformatted(shown_pipeline_name().c_str());
         ImGui::PopFont();
         name_last_item_for_ui_driver({"top_bar", "pipeline_name"});
+        ImGui::SameLine();
+        const std::string viewer_label = std::format("{} Viewer", icon("pulse-line"));
+        const std::string designer_label = std::format("{} Designer", icon("flow-chart"));
+        // Keeps the width of its longer word, so that it never changes under the mouse.
+        const float switch_width = std::max(ImGui::CalcTextSize(viewer_label.c_str()).x,
+                                            ImGui::CalcTextSize(designer_label.c_str()).x) +
+                                   (2.0f * ImGui::GetStyle().FramePadding.x);
+        if (instrument_key(is_viewer_shown_ ? designer_label.c_str() : viewer_label.c_str(),
+                           ImVec2(switch_width, 0.0f))) {
+            is_viewer_shown_ = !is_viewer_shown_;
+        }
+        name_last_item_for_ui_driver({"top_bar", "viewer_switch"});
+        render_item_tooltip(is_viewer_shown_ ? "Back to the designer."
+                                             : "See the signals of the run that goes on.");
         ImGui::SameLine();
         // One button starts the pipeline and stops it again: it never offers both.
         const std::string start_label = std::format("{} Run", icon("play-fill"));

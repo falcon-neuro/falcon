@@ -5,12 +5,14 @@
 #include <pthread.h>
 #include <pwd.h>
 #include <sys/fsuid.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <xmmintrin.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <concepts>
 #include <csignal>
 #include <cstddef>
@@ -28,6 +30,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <typeinfo>
 #include <utility>
@@ -35,6 +38,7 @@
 #include "own_core.cpp"
 #include "rings.cpp"
 #include "run_log_lines.cpp"
+#include "shared_memory_root.cpp"
 
 // Engine, part 5 of 5: a run's cores, names and directory, its reporting, and its start and stop.
 
@@ -293,6 +297,93 @@ std::filesystem::path run_directory_path;
     return falcon::run_directory_path;
 }
 
+// --- Shared memory for the UI ---
+
+// Set by start_run() before any core's thread starts, so every constructor and destructor may use
+// it.
+namespace falcon {
+std::filesystem::path shared_memory_run_directory_path;
+}  // namespace falcon
+
+// /dev/shm/falcon/<pipeline>/, named after the folder the program lies in.
+[[nodiscard]] std::filesystem::path shared_memory_pipeline_directory() {
+    const std::filesystem::path pipeline_folder_name = program_directory().filename();
+    // An empty name would make this /dev/shm/falcon itself, which the start of a run empties.
+    if (pipeline_folder_name.empty() || pipeline_folder_name == "." ||
+        pipeline_folder_name == "..") {
+        throw std::runtime_error(
+            std::format("the program's folder, {}, has no name to give its shared memory directory",
+                        program_directory().string()));
+    }
+    return std::filesystem::path(SHARED_MEMORY_ROOT) / pipeline_folder_name;
+}
+
+// /dev/shm is writable by every account of the machine, so a directory found there may not be the
+// run owner's, or may be a link that leads elsewhere.
+void make_owner_only_directory(const std::filesystem::path& path, const RunOwner& owner) {
+    if (mkdir(path.c_str(), S_IRWXU) == 0) {
+        return;
+    }
+    const int error_number = errno;
+    if (error_number != EEXIST) {
+        throw std::runtime_error(std::format("can't make the directory {}: {}", path.string(),
+                                             std::generic_category().message(error_number)));
+    }
+    struct stat status{};
+    if (lstat(path.c_str(), &status) != 0) {
+        throw std::runtime_error(std::format("can't read the directory {}: {}", path.string(),
+                                             std::generic_category().message(errno)));
+    }
+    const bool is_directory = S_ISDIR(status.st_mode);
+    if (!is_directory || status.st_uid != owner.user_id) {
+        throw std::runtime_error(
+            std::format("{} isn't a directory of {}'s; remove it, then start the run again",
+                        path.string(), owner.user_name));
+    }
+}
+
+// Makes /dev/shm/falcon/<pipeline>/<run>/, named as the run's directory, after removing what
+// earlier runs of the pipeline left: a run killed before its end leaves its shared memory behind.
+[[nodiscard]] std::filesystem::path make_shared_memory_run_directory(
+    const RunOwner& owner, const std::filesystem::path& run_directory_name) {
+    make_owner_only_directory(SHARED_MEMORY_ROOT, owner);
+    const std::filesystem::path pipeline_directory = shared_memory_pipeline_directory();
+    std::filesystem::remove_all(pipeline_directory);
+    make_owner_only_directory(pipeline_directory, owner);
+    const std::filesystem::path run_directory_path = pipeline_directory / run_directory_name;
+    make_owner_only_directory(run_directory_path, owner);
+    return run_directory_path;
+}
+
+// /dev/shm/falcon/<pipeline>/<run>/<processor>: where a processor shares memory with the UI.
+[[nodiscard]] std::filesystem::path shared_memory_path(ProcessorName processor_name) {
+    if (falcon::shared_memory_run_directory_path.empty()) {
+        throw std::logic_error(
+            "shared_memory_path() is valid only once run_on_cores() has made the run's shared "
+            "memory directory");
+    }
+    return falcon::shared_memory_run_directory_path / processor_name.c_str();
+}
+
+// Main thread, once every core's thread has ended, so no processor uses the run's shared memory.
+void remove_shared_memory_of_run() noexcept {
+    if (falcon::shared_memory_run_directory_path.empty()) {
+        return;
+    }
+    try {
+        const std::filesystem::path pipeline_directory =
+            falcon::shared_memory_run_directory_path.parent_path();
+        std::error_code error;
+        std::filesystem::remove_all(pipeline_directory, error);
+        if (error) {
+            log_engine(MessageType::Warning, "can't remove {}: {}", pipeline_directory.c_str(),
+                       error.message());
+        }
+    } catch (...) {
+        log_engine(MessageType::Warning, "can't remove the run's shared memory");
+    }
+}
+
 // --- Reporting ---
 
 // Main thread, once every core has built its processors. The designer refuses such a pipeline; one
@@ -423,9 +514,12 @@ void wait_for_stop_signal(const sigset_t& signals, std::span<MessageChannelReade
     try {
         start_run_clock();
         const RunArguments run_arguments = read_run_arguments(command_line);
-        take_owner_as_file_identity(find_run_owner());
+        const RunOwner owner = find_run_owner();
+        take_owner_as_file_identity(owner);
         falcon::run_directory_path = make_run_directory(run_arguments);
         falcon::logger.open(falcon::run_directory_path / "falcon.log");
+        falcon::shared_memory_run_directory_path =
+            make_shared_memory_run_directory(owner, falcon::run_directory_path.filename());
         for (std::size_t core_index = 0; core_index < core_count; ++core_index) {
             channels.push_back(std::make_unique<MessageChannel>());
         }
@@ -547,6 +641,7 @@ int run_on_cores(int argument_count, char** arguments,
     for (std::thread& thread : threads) {
         thread.join();
     }
+    remove_shared_memory_of_run();
     // What the loops raised after the last poll.
     report_everything(readers);
     if (falcon::has_startup_failed) {

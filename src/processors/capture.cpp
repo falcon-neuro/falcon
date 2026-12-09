@@ -1,13 +1,21 @@
 #pragma once
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <concepts>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <type_traits>
@@ -22,6 +30,32 @@
 // are in memory, and the first line lists the event's fields, each with its name, type, place,
 // size and count, so a reader finds them without knowing the event's type. All little-endian.
 // Writing to a file can block, so it runs on a core that isn't realtime, behind rings.
+//
+// Capture also writes every record into a block of shared memory for the UI, in
+// /dev/shm/falcon/<pipeline>/<run>/<Capture's name>. The block starts with the file's first line,
+// whose format is falcon_shared_capture and whose every slot also gives count_offset,
+// records_offset and ring_records. At count_offset lies a u64, the count of the slot's records
+// written so far; at records_offset, a ring of its ring_records latest records, record n at place
+// n modulo ring_records. Capture writes a record, then raises the count with release order, and
+// never waits for the UI: record n is overwritten as record n + ring_records is written, so a
+// reader that sees count c after copying record n keeps it only if n + ring_records > c.
+
+// The UI may stall for up to a second without missing a sample.
+inline constexpr double SHARED_RING_SECONDS = 1.0;
+inline constexpr std::size_t SHARED_RING_EVENTS = 1024;
+
+// SHARED_RING_SECONDS of a stream's samples, rounded up, at least one.
+[[nodiscard]] constexpr std::size_t shared_ring_samples(double rate) {
+    const double samples = rate * SHARED_RING_SECONDS;
+    const auto whole_samples = static_cast<std::size_t>(samples);
+    const std::size_t rounded_up_samples =
+        static_cast<double>(whole_samples) < samples ? whole_samples + 1 : whole_samples;
+    return std::max<std::size_t>(rounded_up_samples, 1);
+}
+
+[[nodiscard]] constexpr std::size_t round_up_to_multiple(std::size_t value, std::size_t multiple) {
+    return (value + multiple - 1) / multiple * multiple;
+}
 
 // How one connection of a Capture is written.
 struct CaptureSlotFormat {
@@ -31,6 +65,7 @@ struct CaptureSlotFormat {
     std::size_t record_bytes = 0;
     std::size_t chunk_records = 0;       // how many records are gathered before they are written
     std::span<const EventField> fields;  // of an event
+    std::size_t shared_ring_records = 0;
 };
 
 // Defined for each kind of connection a Capture can write.
@@ -49,6 +84,7 @@ struct CaptureSlotFormatOf<SampleBuffer<StreamInfoType>> {
             sizeof(u64) + (static_cast<std::size_t>(StreamInfoType::channels) * sizeof(float)),
         .chunk_records = 1024,
         .fields = {},
+        .shared_ring_records = shared_ring_samples(StreamInfoType::rate),
     };
 };
 
@@ -63,6 +99,7 @@ struct CaptureSlotFormatOf<EventBuffer<EventType, Capacity>> {
         .record_bytes = sizeof(EventType),
         .chunk_records = static_cast<std::size_t>(Capacity),
         .fields = EVENT_FIELDS<EventType>,
+        .shared_ring_records = SHARED_RING_EVENTS,
     };
 };
 
@@ -82,6 +119,62 @@ struct CaptureSlotFormatsOf<Slots<Slot<names, Kinds>...>> {
 
 template <typename SlotList>
 concept CapturableSlots = requires { CaptureSlotFormatsOf<SlotList>::value; };
+
+// The UI is another process, which can't share a lock-based atomic.
+static_assert(std::atomic_ref<u64>::is_always_lock_free);
+
+// A file in /dev/shm that a processor shares with the UI, mapped while it exists and removed with
+// it.
+class SharedMemoryBlock {
+public:
+    SharedMemoryBlock(ProcessorName processor_name, const std::filesystem::path& path,
+                      std::size_t byte_count)
+        : path_(path.string()) {
+        const int descriptor =
+            open(path_.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
+        if (descriptor < 0) {
+            fail(processor_name, "can't create {}: {}", path_.c_str(),
+                 std::generic_category().message(errno).c_str());
+        }
+        // tmpfs takes a page only when it is first written, and a full /dev/shm then kills the run
+        // with SIGBUS; reserving every page now fails here instead.
+        const int reserve_error = posix_fallocate(descriptor, 0, static_cast<off_t>(byte_count));
+        void* address = MAP_FAILED;
+        int map_error = 0;
+        if (reserve_error == 0) {
+            // MAP_POPULATE, so that no page fault comes once the run goes on.
+            address = mmap(nullptr, byte_count, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE,
+                           descriptor, 0);
+            map_error = errno;
+        }
+        static_cast<void>(close(descriptor));
+        if (reserve_error != 0 || address == MAP_FAILED) {
+            static_cast<void>(unlink(path_.c_str()));
+            fail(processor_name, "can't reserve {} bytes of shared memory in {}: {}", byte_count,
+                 path_.c_str(),
+                 std::generic_category()
+                     .message(reserve_error != 0 ? reserve_error : map_error)
+                     .c_str());
+        }
+        bytes_ = {static_cast<std::byte*>(address), byte_count};
+    }
+
+    ~SharedMemoryBlock() {
+        static_cast<void>(munmap(bytes_.data(), bytes_.size()));
+        static_cast<void>(unlink(path_.c_str()));
+    }
+
+    SharedMemoryBlock(const SharedMemoryBlock&) = delete;
+    SharedMemoryBlock& operator=(const SharedMemoryBlock&) = delete;
+    SharedMemoryBlock(SharedMemoryBlock&&) = delete;
+    SharedMemoryBlock& operator=(SharedMemoryBlock&&) = delete;
+
+    [[nodiscard]] std::span<std::byte> bytes() const { return bytes_; }
+
+private:
+    std::string path_;
+    std::span<std::byte> bytes_;
+};
 
 struct CaptureOptions {
     /// The name of the file, in the run's directory. A name only, without a folder.
@@ -105,19 +198,26 @@ struct Capture {
         InputSlots<Inputs> inputs;
     };
 
-    explicit Capture(ProcessorName processor_name) : name(processor_name, this) {
+    explicit Capture(ProcessorName processor_name)
+        : name(processor_name, this),
+          shared_block_(processor_name, shared_memory_path(processor_name),
+                        shared_layout_.total_bytes) {
         for (std::size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
             const CaptureSlotFormat& format = slot_formats[slot_index];
             slots_[slot_index].staged_records.resize(format.chunk_records * format.record_bytes);
         }
         path_ = (run_directory() / options.file_name.c_str()).string();
         file_ = create_file(name, path_);
-        const std::string description = file_description();
-        if (std::fwrite(description.data(), 1, description.size(), file_.get()) !=
-            description.size()) {
+        const std::string file_line = description({});
+        if (std::fwrite(file_line.data(), 1, file_line.size(), file_.get()) != file_line.size()) {
             fail(name, "can't write to {}: {}", path_.c_str(),
                  std::system_category().message(errno).c_str());
         }
+        const std::string shared_line = description(shared_layout_.rings);
+        if (shared_line.size() > shared_layout_.rings[0].count_offset) {
+            throw std::logic_error("the shared block's first line overlaps its counts");
+        }
+        std::memcpy(shared_block_.bytes().data(), shared_line.data(), shared_line.size());
         log(name, "recording {} connections to {}", slot_count, path_.c_str());
     }
 
@@ -165,12 +265,47 @@ private:
         u64 recorded_count = 0;
     };
 
+    // Where one connection's ring lies in the shared block, in bytes from the block's start.
+    struct SharedRing {
+        std::size_t count_offset = 0;
+        std::size_t records_offset = 0;
+    };
+
+    struct SharedLayout {
+        std::array<SharedRing, slot_count> rings{};
+        std::size_t total_bytes = 0;
+    };
+
     static constexpr std::array<CaptureSlotFormat, slot_count> slot_formats =
         CaptureSlotFormatsOf<Inputs>::value;
 
     std::array<StagedSlot, slot_count> slots_;
     std::string path_;
     std::unique_ptr<std::FILE, FileCloser> file_;
+    // Before shared_block_, whose size it gives.
+    const SharedLayout shared_layout_ = lay_out_shared_block();
+    SharedMemoryBlock shared_block_;
+
+    // The first line, then each count on a line of its own, then each ring, all starting
+    // BYTES_BETWEEN_CORES apart.
+    [[nodiscard]] static SharedLayout lay_out_shared_block() {
+        SharedLayout layout;
+        // The line's length doesn't depend on the offsets in it, so it is measured with zeros.
+        std::size_t offset =
+            round_up_to_multiple(description(layout.rings).size(), BYTES_BETWEEN_CORES);
+        for (SharedRing& ring : layout.rings) {
+            ring.count_offset = offset;
+            offset += BYTES_BETWEEN_CORES;
+        }
+        for (std::size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
+            const CaptureSlotFormat& format = slot_formats[slot_index];
+            layout.rings[slot_index].records_offset = offset;
+            offset = round_up_to_multiple(
+                offset + (format.shared_ring_records * format.record_bytes), BYTES_BETWEEN_CORES);
+        }
+        layout.total_bytes = offset;
+        return layout;
+    }
 
     // "x" makes fopen fail if the file exists, so a second Capture with the same file name can't
     // overwrite the first's recording.
@@ -184,10 +319,15 @@ private:
         return std::unique_ptr<std::FILE, FileCloser>(file);
     }
 
-    // The file's first line. A slot's name goes into the JSON as it is: a SlotName holds nothing
-    // JSON would escape.
-    [[nodiscard]] static std::string file_description() {
-        std::string description = R"({"format": "falcon_recording", "version": 2, "slots": [)";
+    // The file's first line, without rings, or the shared block's, with them. A slot's name goes
+    // into the JSON as it is: a SlotName holds nothing JSON would escape. An offset is padded with
+    // spaces to the width of the largest u64, so that the line's length doesn't depend on the
+    // offsets, which depend on it.
+    [[nodiscard]] static std::string description(std::span<const SharedRing> shared_rings) {
+        const bool is_shared_block = !shared_rings.empty();
+        std::string description =
+            is_shared_block ? R"({"format": "falcon_shared_capture", "version": 1, "slots": [)"
+                            : R"({"format": "falcon_recording", "version": 2, "slots": [)";
         for (std::size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
             const CaptureSlotFormat& format = slot_formats[slot_index];
             const char* const slot_name = SLOT_NAMES<Inputs>[slot_index].c_str();
@@ -197,7 +337,7 @@ private:
             if (format.is_sample_stream) {
                 description +=
                     std::format(R"({{"name": "{}", "kind": "samples", "channels": {}, "rate": {}, )"
-                                R"("record_bytes": {}}})",
+                                R"("record_bytes": {})",
                                 slot_name, format.channels, format.rate, format.record_bytes);
             } else {
                 description += std::format(
@@ -211,8 +351,15 @@ private:
                         field.bytes, field.count);
                     separator = ", ";
                 }
-                description += "]}";
+                description += ']';
             }
+            if (is_shared_block) {
+                description += std::format(
+                    R"(, "count_offset": {:>20}, "records_offset": {:>20}, "ring_records": {})",
+                    shared_rings[slot_index].count_offset, shared_rings[slot_index].records_offset,
+                    format.shared_ring_records);
+            }
+            description += '}';
         }
         description += "]}\n";
         return description;
@@ -265,12 +412,27 @@ private:
     }
 
     void finish_record(std::size_t slot_index) {
+        share_record(slot_index);
         StagedSlot& slot = slots_[slot_index];
         ++slot.staged_count;
         ++slot.recorded_count;
         if (slot.staged_count == slot_formats[slot_index].chunk_records) {
             write_chunk_or_fail(slot_index);
         }
+    }
+
+    // Copies the record being staged into the slot's ring, then raises its count: the UI takes a
+    // record only once the count includes it.
+    void share_record(std::size_t slot_index) {
+        const CaptureSlotFormat& format = slot_formats[slot_index];
+        const SharedRing& ring = shared_layout_.rings[slot_index];
+        const u64 count = slots_[slot_index].recorded_count;
+        std::byte* const block = shared_block_.bytes().data();
+        std::memcpy(block + ring.records_offset +
+                        ((count % format.shared_ring_records) * format.record_bytes),
+                    next_record(slot_index), format.record_bytes);
+        std::atomic_ref<u64>(*reinterpret_cast<u64*>(block + ring.count_offset))
+            .store(count + 1, std::memory_order_release);
     }
 
     // Writes a connection's waiting records as one chunk, if it has any. Returns whether the
