@@ -19,8 +19,9 @@ struct EventGeneratorOptions {
 template <typename InputStreamInfo, EventGeneratorOptions options>
 struct EventGenerator {
     static_assert(options.rate > 0, "the rate must be above 0");
-    static_assert(options.rate <= InputStreamInfo::rate,
-                  "the rate can't be above the input's sampling rate: at most one event per sample");
+    static_assert(
+        options.rate <= InputStreamInfo::rate,
+        "the rate can't be above the input's sampling rate: at most one event per sample");
 
     struct Connections {
         /// The signal whose samples time the events. Only their sample numbers are read.
@@ -67,8 +68,7 @@ private:
     // Each due sample is counted from the first, never from the previous event, so a period that
     // isn't a whole number of samples doesn't add up to a drift.
     [[nodiscard]] u64 due_sample_number() const {
-        return first_sample_number_ +
-               static_cast<u64>(std::llround(static_cast<double>(period_index_) *
-                                             samples_per_period));
+        return first_sample_number_ + static_cast<u64>(std::llround(
+                                          static_cast<double>(period_index_) * samples_per_period));
     }
 };
