@@ -50,7 +50,8 @@ if LC_ALL=C grep -q '[[:cntrl:]\\]' "$run_directory/tree"; then
     echo "tidy.sh: a file name holds a backslash or a control character" >&2
     exit 1
 fi
-awk '/^src\/.*\.cpp$/' "$run_directory/tree" > "$run_directory/roots"
+# An extension's win/ holds Windows programs that Falcon never builds.
+awk '/^src\/.*\.cpp$/ && !/^src\/processors\/custom\/[^\/]+\/win\//' "$run_directory/tree" > "$run_directory/roots"
 
 # Prints "root<tab>file" for each root and for every file the root includes, directly or not.
 awk '
