@@ -88,7 +88,7 @@ struct CaptureSlotFormatOf<SampleBuffer<StreamInfoType>> {
     };
 };
 
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 struct CaptureSlotFormatOf<EventBuffer<EventType, Capacity>> {
     static_assert(std::is_trivially_copyable_v<EventType>,
                   "an event is written as its bytes, so it must be a plain struct");
@@ -394,7 +394,7 @@ private:
         finish_record(slot_index);
     }
 
-    template <std::derived_from<Event> EventType, int Capacity>
+    template <StreamEvent EventType, int Capacity>
     void stage(std::size_t slot_index, const EventInputBuffer<EventType, Capacity>& input) {
         if (input.is_empty()) {
             return;

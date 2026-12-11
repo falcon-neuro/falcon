@@ -3,7 +3,6 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <concepts>
 #include <cstddef>
 #include <stdexcept>
 #include <tuple>
@@ -145,7 +144,7 @@ private:
     bool is_ring_slot_ = false;
 };
 
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 struct In<EventBuffer<EventType, Capacity>> {
     In(const EventBuffer<EventType, Capacity>& events) : buffer_(events) {}
 
@@ -162,7 +161,7 @@ private:
     const EventBuffer<EventType, Capacity>& buffer_;
 };
 
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 struct Out<EventBuffer<EventType, Capacity>> {
     // Clears the buffer right before its producer runs.
     Out(EventBuffer<EventType, Capacity>& events)
@@ -197,18 +196,9 @@ struct Out<EventBuffer<EventType, Capacity>> {
     Out(const Out&) = delete;
     Out& operator=(const Out&) = delete;
 
-    // Neither push checks Capacity: a producer never pushes more than Capacity per pass.
-    // A stream event can only be pushed with its sample's header, never without one.
-    void push(const EventType& event)
-        requires(!StreamEvent<EventType>)
-    {
-        buffer_.events_[static_cast<std::size_t>(buffer_.count_++)] = event;
-    }
-
-    // The header is a parameter, so that no stream event can be pushed without one.
-    void push(const SampleHeader& header, const EventType& event)
-        requires StreamEvent<EventType>
-    {
+    // Capacity isn't checked: a producer never pushes more than Capacity per pass. The header is a
+    // parameter, so that no event can be pushed without one.
+    void push(const SampleHeader& header, const EventType& event) {
         EventType& stored = buffer_.events_[static_cast<std::size_t>(buffer_.count_++)];
         stored = event;
         stored.header = header;
@@ -292,9 +282,9 @@ template <typename StreamInfoType>
 using SampleInputBuffer = In<SampleBuffer<StreamInfoType>>;
 template <typename StreamInfoType>
 using SampleOutputBuffer = Out<SampleBuffer<StreamInfoType>>;
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 using EventInputBuffer = In<EventBuffer<EventType, Capacity>>;
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 using EventOutputBuffer = Out<EventBuffer<EventType, Capacity>>;
 template <StateValueType StateType, StateType default_value>
 using StateInput = In<StateValue<StateType, default_value>>;
@@ -359,7 +349,7 @@ inline constexpr auto SLOT_NAMES = SlotListParts<SlotList>::names_in_order;
 
 template <typename SlotList>
 inline constexpr bool HAS_ONLY_EVENT_SLOTS = false;
-template <SlotName... names, std::derived_from<Event>... EventTypes, int... capacities>
+template <SlotName... names, StreamEvent... EventTypes, int... capacities>
 inline constexpr bool
     HAS_ONLY_EVENT_SLOTS<Slots<Slot<names, EventBuffer<EventTypes, capacities>>...>> = true;
 

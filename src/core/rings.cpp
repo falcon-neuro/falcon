@@ -211,7 +211,7 @@ private:
 
 // The writer's side of an event ring, without the slot count in its type, so an output and an
 // event buffer can refer to rings of any size.
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 struct EventRingWriterEnd {
     EventRingWriterEnd(const EventRingWriterEnd&) = delete;
     EventRingWriterEnd& operator=(const EventRingWriterEnd&) = delete;
@@ -229,11 +229,11 @@ protected:
     ~EventRingWriterEnd() = default;
 
 private:
-    template <std::derived_from<Event> BufferEventType, int BufferCapacity>
+    template <StreamEvent BufferEventType, int BufferCapacity>
     friend struct EventBuffer;
     template <typename Kind>
     friend struct Out;
-    template <std::derived_from<Event> RingEventType, int RingCapacity, int slot_count>
+    template <StreamEvent RingEventType, int RingCapacity, int slot_count>
     friend struct EventRing;
 
     // Apart from the other members, so the two cores share only the lines they must.
@@ -262,7 +262,7 @@ private:
 // One writer core and one reader core, for events. Events are copied in and out, so a slot is free
 // again as soon as its event has been read. A full ring never makes the writer wait: the event is
 // dropped and counted.
-template <std::derived_from<Event> EventType, int Capacity, int slot_count>
+template <StreamEvent EventType, int Capacity, int slot_count>
 struct EventRing : EventRingWriterEnd<EventType, Capacity> {
     static_assert(slot_count > 0 && std::has_single_bit(static_cast<unsigned>(slot_count)),
                   "slot_count must be a power of 2");
