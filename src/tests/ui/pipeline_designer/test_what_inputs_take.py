@@ -7,6 +7,7 @@ from designer_driver import Designer, port
 SAMPLES, EVENTS, STATE_VALUE = "samples", "events", "a state value"
 
 TAKEN_BY_INPUT = {
+    ("EventGenerator", "input"): {SAMPLES},
     ("EventLogger", "inputs"): {EVENTS},
     ("FirFilter", "input"): {SAMPLES},
     ("Gain", "input"): {SAMPLES},

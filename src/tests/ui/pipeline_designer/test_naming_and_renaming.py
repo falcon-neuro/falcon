@@ -375,7 +375,7 @@ def test_click_on_a_card_that_is_renamed_does_not_open_its_pipeline():
 def test_renamed_pipeline_stays_compiled():
     with tempfile.TemporaryDirectory() as home:
         with Designer(home=home) as designer:
-            generator, logger = generator_into_logger(designer)
+            signal_generator, generator, logger = generator_into_logger(designer)
             designer.click("top_bar/compile")
             assert wait_for_the_build(designer)["state"] == "succeeded"
         folder = Path(home) / "falcon" / "prototype_folder"
@@ -392,7 +392,7 @@ def test_renamed_pipeline_stays_compiled():
             assert "// Name: Day 2\n" in (folder / ".last_compiled_pipeline.cpp").read_text()
             designer.click("explorer/pipeline/day_2")
             designer.frames(3)
-            assert set(designer.processors()) == {generator, logger}
+            assert set(designer.processors()) == {signal_generator, generator, logger}
             assert designer.state()["bar"] == "Compiled"
 
 
@@ -403,7 +403,7 @@ def test_renaming_does_not_make_an_executable_that_is_out_of_date_count_as_compi
             designer.click("top_bar/compile")
             assert wait_for_the_build(designer)["state"] == "succeeded"
             # The graph changes after the compilation, so the executable is no longer its.
-            designer.add_processor("Trigger", core=0)
+            designer.add_processor("Trigger", core=1)
             file_with(pipeline_file(home, "prototype_folder"), "Trigger<")
             assert designer.state()["bar"] == "Not compiled yet"
         folder = Path(home) / "falcon" / "prototype_folder"

@@ -27,11 +27,15 @@ def wait_for_the_build(designer):
     raise AssertionError("the build didn't end")
 
 
-def generator_into_logger(designer, logger_core=1):
-    generator = designer.add_processor("EventGenerator", core=0)
+def generator_into_logger(designer, logger_core=2):
+    """A SignalGenerator on core 0 drives an EventGenerator on core 1, whose events an EventLogger
+    logs."""
+    signal_generator = designer.add_processor("SignalGenerator", core=0)
+    generator = designer.add_processor("EventGenerator", core=1)
     logger = designer.add_processor("EventLogger", core=logger_core)
+    designer.connect((signal_generator, "output"), (generator, "input"))
     designer.connect((generator, "output"), (logger, "inputs"))
-    return generator, logger
+    return signal_generator, generator, logger
 
 
 def test_nothing_is_compiled_at_first():
@@ -89,12 +93,12 @@ def test_compile_is_greyed_out_while_the_pipeline_is_compiled_and_unchanged():
 def test_pipeline_is_there_again_at_the_next_start():
     with tempfile.TemporaryDirectory() as home:
         with Designer(home=home) as designer:
-            generator, logger = generator_into_logger(designer)
+            signal_generator, generator, logger = generator_into_logger(designer)
             designer.click("top_bar/compile")
             assert wait_for_the_build(designer)["state"] == "succeeded"
             connections = designer.connections()
         with Designer(home=home) as designer:
-            assert set(designer.processors()) == {generator, logger}
+            assert set(designer.processors()) == {signal_generator, generator, logger}
             assert designer.connections() == connections
 
 
@@ -128,13 +132,13 @@ def test_graph_that_cannot_be_written_fails_and_its_problem_comes_up_by_itself()
 
 def test_processor_that_needs_its_own_core_keeps_a_shared_core_from_compiling():
     with Designer() as designer:
-        generator, _ = generator_into_logger(designer, logger_core=0)
+        signal_generator, _, _ = generator_into_logger(designer, logger_core=0)
         designer.click("top_bar/compile")
         state = build_state(designer)
         assert state["state"] == "failed"
         assert state["problems"] == [{
-            "title": f"{generator} needs its own core",
-            "body": f"Move {generator} to a core of its own, or the other processors of core 0 to "
+            "title": f"{signal_generator} needs its own core",
+            "body": f"Move {signal_generator} to a core of its own, or the other processors of core 0 to "
                     "other cores.",
             "place": "",
             "processor": "",
@@ -145,8 +149,8 @@ def test_processor_that_needs_its_own_core_keeps_a_shared_core_from_compiling():
 
 def test_every_processor_that_needs_its_own_core_is_refused_beside_another():
     # A designer each: the cores widen with their warnings, so a third would reach past the window.
-    for processor_type in ["EventGenerator", "SignalGenerator", "NeuralynxInput",
-                           "RippleNeuromedInput", "PCIeParallelOutput"]:
+    for processor_type in ["SignalGenerator", "NeuralynxInput", "RippleNeuromedInput",
+                           "PCIeParallelOutput"]:
         with Designer() as designer:
             # The Ripple Neuromed extension isn't on every machine that builds the UI.
             if (processor_type == "RippleNeuromedInput"
@@ -160,6 +164,7 @@ def test_every_processor_that_needs_its_own_core_is_refused_beside_another():
 
 def test_processors_that_dont_need_their_own_core_share_one():
     with Designer() as designer:
+        designer.add_processor("EventGenerator", core=0)
         designer.add_processor("IirFilter", core=0)
         designer.add_processor("SpikeDetector", core=0)
         designer.add_processor("Trigger", core=0)
@@ -169,7 +174,7 @@ def test_processors_that_dont_need_their_own_core_share_one():
 
 def test_shared_core_is_shown_before_any_compilation_and_compiles_once_left():
     with Designer() as designer:
-        _, logger = generator_into_logger(designer, logger_core=0)
+        _, _, logger = generator_into_logger(designer, logger_core=0)
         assert designer.has_target("core/0/sharing_warning")
         assert build_state(designer)["state"] == "none"
         designer.drag_to_drop_place(f"block/{logger}/handle", core=2)

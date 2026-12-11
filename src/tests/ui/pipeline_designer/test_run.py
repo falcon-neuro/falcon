@@ -27,16 +27,18 @@ def wait_until(designer, is_reached, what, seconds=SECONDS_FOR_A_RUN_TO_CHANGE):
 
 
 def compiled_generator_into_logger(designer):
-    """An EventGenerator on core 0 into an EventLogger on core 1, compiled: a pipeline that logs an
-    event a second."""
-    generator = designer.add_processor("EventGenerator", core=0)
-    logger = designer.add_processor("EventLogger", core=1)
+    """A SignalGenerator on core 0 drives an EventGenerator on core 1, into an EventLogger on core
+    2, compiled: a pipeline that logs an event a second."""
+    signal_generator = designer.add_processor("SignalGenerator", core=0)
+    generator = designer.add_processor("EventGenerator", core=1)
+    logger = designer.add_processor("EventLogger", core=2)
+    designer.connect((signal_generator, "output"), (generator, "input"))
     designer.connect((generator, "output"), (logger, "inputs"))
     designer.click("top_bar/compile")
     wait_until(designer, lambda: designer.state()["build"]["state"] != "running",
                "the end of the build", SECONDS_FOR_A_BUILD)
     assert designer.state()["build"]["state"] == "succeeded"
-    return generator, logger
+    return signal_generator, generator, logger
 
 
 def programs_running_from(home):

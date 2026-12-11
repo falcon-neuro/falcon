@@ -59,16 +59,14 @@ def test_input_takes_each_kind_it_is_listed_with():
         assert len(designer.connections()) == 2
 
 
-def test_event_of_no_sample_is_not_taken_where_a_sample_is_needed():
+def test_event_generator_events_are_taken_where_a_sample_is_needed():
     with Designer() as designer:
         generator = designer.add_processor("EventGenerator", core=0)
         benchmark = designer.add_processor("LatencyBenchmark", core=0)
         designer.click(port(generator, "output", "output"))
-
-        note = note_of(designer, port(benchmark, "input", "input"))
-        assert note.startswith(
-            "This input takes LevelCrossings, LockoutChange, Ripple, Spikes or TriggerEvent "
-            "events, and the picked output gives ScheduledEvent events.\n\n")
+        assert note_of(designer, port(benchmark, "input", "input")) == ""
+        designer.click(port(benchmark, "input", "input"))
+        assert len(designer.connections()) == 1
 
 
 def test_port_with_slots_takes_every_kind_of_event():
