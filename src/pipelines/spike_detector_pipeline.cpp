@@ -8,12 +8,10 @@
 
 using TestStream = StreamInfo<32, 30000.0, float>;
 
-// Connections between cores
 SampleRing<TestStream, 64> signal_generator_output_ring_to_core5{
     "signal_generator_output_ring_to_core5"};
 
 void core1() {
-    // Processors
     SignalGenerator<TestStream, {.waveform = Waveform::Square, .frequency = 5, .amplitude = 100}>
         signal_generator{"signal_generator"};
 
@@ -23,12 +21,10 @@ void core1() {
 }
 
 void core2() {
-    // Processors
     SpikeDetector<TestStream, {.threshold = -70}> spike_detector{"spike_detector"};
     EventLogger<Slots<Slot<"spike_detector_output", EventBuffer<Spikes<TestStream>, 1>>>>
         example_logger{"example_logger"};
 
-    // Connections
     EventBuffer<Spikes<TestStream>, 1> spike_detector_output_buffer;
 
     while (next_pass()) {

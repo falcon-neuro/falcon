@@ -12,7 +12,6 @@
 
 using RippleTestStream = StreamInfo<4, 30000.0, float>;
 
-// Connections between cores
 SampleRing<RippleTestStream, 64> signal_generator_output_ring_to_core5{
     "signal_generator_output_ring_to_core5"};
 // Half a second of samples, so a write that blocks for a while loses none.
@@ -21,7 +20,6 @@ EventRing<Ripple, 1, 64> ripples_ring_to_core8{"ripples_ring_to_core8"};
 EventRing<LockoutChange, 2, 64> lockout_changes_ring_to_core8{"lockout_changes_ring_to_core8"};
 
 void core4() {
-    // Processors
     SignalGenerator<
         RippleTestStream,
         {.last_channel = 3, .waveform = Waveform::RippleBursts, .frequency = 2, .amplitude = 100}>
@@ -33,7 +31,6 @@ void core4() {
 }
 
 void core5() {
-    // Processors
     // The IirFilter test's Chebyshev II band-pass: 150 to 250 Hz at 40 dB, designed for 30 kHz.
     IirFilter<RippleTestStream,
               IirFilterOptions<4>{
@@ -77,7 +74,6 @@ void core5() {
     RippleDetector<RippleTestStream, RippleDetectorOptions{}> ripple_detector{"ripple_detector"};
     EventLogger<Slots<Slot<"ripples", EventBuffer<Ripple, 1>>>> ripple_logger{"ripple_logger"};
 
-    // Connections
     // Each of these two is read on this core and also goes to Capture's core.
     SampleBuffer<RippleTestStream> filtered_signal_buffer{filtered_signal_ring_to_core8};
     EventBuffer<Ripple, 1> ripples_buffer{ripples_ring_to_core8};
@@ -97,7 +93,6 @@ void core5() {
 }
 
 void core8() {
-    // Processors
     Capture<Slots<Slot<"filtered_signal", SampleBuffer<RippleTestStream>>,
                   Slot<"ripples", EventBuffer<Ripple, 1>>,
                   Slot<"lockout_changes", EventBuffer<LockoutChange, 2>>>,

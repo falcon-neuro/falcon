@@ -6,7 +6,6 @@
 #include "logging_test_processors.cpp"
 
 void core1() {
-    // Processors
     LifetimeReporter<> built_before{"built_before"};
     LifetimeReporter<{.failure = TestFailure::InConstructor}> failing_processor{
         "failing_processor"};
@@ -20,7 +19,6 @@ void core1() {
 }
 
 void core2() {
-    // Processors
     LifetimeReporter<> other_core_processor{"other_core_processor"};
 
     while (next_pass()) {

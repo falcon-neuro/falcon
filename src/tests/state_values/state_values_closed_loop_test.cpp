@@ -28,14 +28,12 @@
 
 using RippleTestStream = StreamInfo<4, 30000.0, float>;
 
-// Connections between cores
 SampleRing<RippleTestStream, 64> signal_generator_output_ring_to_core5{
     "signal_generator_output_ring_to_core5"};
 CrossCoreStateValue<bool, false> gated_detector_is_in_lockout_cross_core_state;
 CrossCoreStateValue<bool, true> detection_pauser_is_detection_enabled_cross_core_state;
 
 void core4() {
-    // Processors
     SignalGenerator<
         RippleTestStream,
         {.last_channel = 3, .waveform = Waveform::RippleBursts, .frequency = 2, .amplitude = 100}>
@@ -47,7 +45,6 @@ void core4() {
 }
 
 void core5() {
-    // Processors
     RippleDetector<RippleTestStream, RippleDetectorOptions{}> gated_detector{"gated_detector"};
     EventLogger<Slots<Slot<"gated_detector_output", EventBuffer<Ripple, 1>>>> gated_logger{
         "gated_logger"};
@@ -55,7 +52,6 @@ void core5() {
     EventLogger<Slots<Slot<"free_detector_output", EventBuffer<Ripple, 1>>>> free_logger{
         "free_logger"};
 
-    // Connections
     EventBuffer<Ripple, 1> gated_detector_output_buffer;
     EventBuffer<Ripple, 1> free_detector_output_buffer;
 
@@ -76,7 +72,6 @@ void core5() {
 }
 
 void core6() {
-    // Processors
     DetectionPauser<> detection_pauser{"detection_pauser"};
 
     while (next_pass()) {

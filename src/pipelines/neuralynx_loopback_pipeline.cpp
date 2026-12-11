@@ -17,7 +17,6 @@
 using DeviceStream = StreamInfo<64, 32768.0, float>;
 using InputStream = StreamInfo<32, 32768.0, float>;
 
-// Connections between cores
 // Half a second of samples each, so a write to the file that blocks for a while loses none.
 SampleRing<DeviceStream, 16384> signal_generator_output_ring_to_core8{
     "signal_generator_output_ring_to_core8"};
@@ -25,7 +24,6 @@ SampleRing<InputStream, 16384> neuralynx_input_output_ring_to_core8{
     "neuralynx_input_output_ring_to_core8"};
 
 void core4() {
-    // Processors
     SignalGenerator<DeviceStream,
                     {
                         .last_channel = 63,
@@ -38,7 +36,6 @@ void core4() {
     NeuralynxStreamer<DeviceStream, {.address = "127.0.0.1", .port = 5000}> neuralynx_streamer{
         "neuralynx_streamer"};
 
-    // Connections
     // Read by the streamer on this core and by Capture on another.
     SampleBuffer<DeviceStream> signal_generator_output_buffer{
         signal_generator_output_ring_to_core8};
@@ -50,7 +47,6 @@ void core4() {
 }
 
 void core5() {
-    // Processors
     NeuralynxInput<InputStream,
                    {
                        .address = "127.0.0.1",
@@ -67,7 +63,6 @@ void core5() {
 }
 
 void core8() {
-    // Processors
     Capture<Slots<Slot<"signal_generator_output", SampleBuffer<DeviceStream>>,
                   Slot<"neuralynx_input_output", SampleBuffer<InputStream>>>,
             {.file_name = "neuralynx_loopback.bin"}>

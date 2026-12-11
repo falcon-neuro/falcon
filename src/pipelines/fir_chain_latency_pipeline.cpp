@@ -19,12 +19,10 @@ using PassThroughFilter =
     FirFilter<LatencyStream,
               FirFilterOptions<1>{.design_rate = LatencyStream::rate, .taps = {1.0}}>;
 
-// Connections between cores
 SampleRing<LatencyStream, 512> signal_generator_output_ring_to_core2{
     "signal_generator_output_ring_to_core2"};
 
 void core1() {
-    // Processors
     // A phase step of 0 puts the same wave on every channel, so all channels cross on one sample.
     SignalGenerator<LatencyStream,
                     {
@@ -43,7 +41,6 @@ void core1() {
 }
 
 void core2() {
-    // Processors
     PassThroughFilter pass_through_filter_1{"pass_through_filter_1"};
     PassThroughFilter pass_through_filter_2{"pass_through_filter_2"};
     PassThroughFilter pass_through_filter_3{"pass_through_filter_3"};
@@ -62,7 +59,6 @@ void core2() {
     LatencyBenchmark<TriggerEvent, 1, {.file_name = "fir_chain_latency_benchmark.csv"}>
         latency_benchmark{"latency_benchmark"};
 
-    // Connections
     SampleBuffer<LatencyStream> pass_through_filter_1_output_buffer;
     SampleBuffer<LatencyStream> pass_through_filter_2_output_buffer;
     SampleBuffer<LatencyStream> pass_through_filter_3_output_buffer;

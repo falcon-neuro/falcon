@@ -10,7 +10,6 @@
 
 using TestStream = StreamInfo<70, 30000.0, float>;
 
-// Connections between cores
 SampleRing<TestStream, 64> signal_generator_output_ring_to_core5{
     "signal_generator_output_ring_to_core5"};
 // Half a second of samples, so a write that blocks for a while loses none.
@@ -20,13 +19,11 @@ EventRing<Spikes<TestStream>, 1, 64> spike_detector_output_ring_to_core8{
     "spike_detector_output_ring_to_core8"};
 
 void core4() {
-    // Processors
     SignalGenerator<
         TestStream,
         {.last_channel = 69, .waveform = Waveform::Square, .frequency = 5, .amplitude = 100}>
         signal_generator{"signal_generator"};
 
-    // Connections
     // Read on two other cores, the spike detector's and Capture's.
     SampleBuffer<TestStream> signal_generator_output_buffer{signal_generator_output_ring_to_core5,
                                                             signal_generator_output_ring_to_core8};
@@ -37,7 +34,6 @@ void core4() {
 }
 
 void core5() {
-    // Processors
     SpikeDetector<TestStream, {.threshold = -70}> spike_detector{"spike_detector"};
 
     while (next_pass()) {
@@ -49,7 +45,6 @@ void core5() {
 }
 
 void core8() {
-    // Processors
     Capture<Slots<Slot<"signal_generator_output", SampleBuffer<TestStream>>,
                   Slot<"spike_detector_output", EventBuffer<Spikes<TestStream>, 1>>>,
             {.file_name = "spike_recording.bin"}>

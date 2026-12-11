@@ -8,12 +8,10 @@
 
 using RippleTestStream = StreamInfo<4, 30000.0, float>;
 
-// Connections between cores
 // Half a second of samples, so a write that blocks for a while loses none.
 SampleRing<RippleTestStream, 16384> ripple_bursts_ring_to_core8{"ripple_bursts_ring_to_core8"};
 
 void core4() {
-    // Processors
     SignalGenerator<
         RippleTestStream,
         {.last_channel = 3, .waveform = Waveform::RippleBursts, .frequency = 2, .amplitude = 100}>
@@ -25,7 +23,6 @@ void core4() {
 }
 
 void core8() {
-    // Processors
     Capture<Slots<Slot<"ripple_bursts", SampleBuffer<RippleTestStream>>>,
             {.file_name = "ripple_bursts.bin"}>
         capture{"capture"};

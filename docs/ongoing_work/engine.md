@@ -131,7 +131,7 @@ Each `process()` call handles at most one sample: one time point across all chan
 ### pipeline.cpp
 `pipeline.cpp` holds the processors with their options, their buffers, a ring wherever a connection crosses cores, and one loop per core.
 
-**Layout**: each core's function starts with a `// Processors` section (its processors with their options), then a `// Connections` section (its buffers and state values), then its loop, so a reader sees what runs and what connects it before reading the loop (see the sketch below). The two comment lines go from a generated `pipeline.cpp`, the order of the sections stays (decided by the user on 21 November 2026, see **`pipeline.cpp` holds as few comments as possible** in generator.md).
+**Layout**: each core's function declares its processors with their options first, then its buffers and state values, then its loop, so a reader sees what runs and what connects it before reading the loop (see the sketch below). No comment line marks the two parts, in a generated `pipeline.cpp` or a hand-written one (see **`pipeline.cpp` holds as few comments as possible** in generator.md).
 - **Buffer names** (decided by the user on 21 November 2026): a buffer is named by its upstream processor and its output alone, and a ring also by the core that reads it (see **A buffer is named by its upstream processor and its output** in generator.md); a state value's name follows the same rule. The repository's pipelines and tests have these names since 22 November 2026. What follows describes the names they had before, which the sketch below and the Ripple Neuromed extension's two pipelines still show, and is to rewrite with the sketch. They say which processors and connections a buffer joins and what it carries: `<producer>_to_<consumer>_<kind>_buffer`, with the processors' variable names in `pipeline.cpp`, e.g. `dummy_generator_to_example_logger_event_buffer` or `ap_filter_to_spike_detector_sample_buffer`. A connection named after its role (see **Connection names** under **Processors**) is added after its processor's name, at either end, e.g. `spike_detector_to_trigger_spikes_event_buffer`; the default `input` and `output` are left out. This also keeps two connections between the same two processors apart (e.g. a SpikeDetector's `spikes` and `noise` outputs, both read by one logger). A state value follows the same rule, ending in `_state`; since a state is always named by role, both ends show: `ripple_detector_is_ripple_ongoing_to_trigger_is_ripple_ongoing_state`. A state value that crosses cores is a `CrossCoreStateValue` and ends in `_cross_core_state`. Not chosen: `SharedStateValue`, since Falcon 1's shared states were shared between processors, with several writers (see **Shared states** in falcon1_differences.md); `AtomicStateValue`, which names how it is built and not what it is for; and `StateRing`, since it holds only the latest value and is no ring. A buffer read by several processors lists them all, in the order they appear in `pipeline.cpp`: `neuropixels_input_to_ap_filter_and_lfp_decimator_sample_buffer`. The generator writes these names, not people (see generator.md), so the rule only has to be mechanical and unambiguous; the prototype's hand-written graphs follow it too. A ring follows the same rule, ending in `_ring` (e.g. `lfp_decimator_to_ripple_detector_sample_ring`). A buffer next to a ring is named after the processors on the two cores, so it has the same name on both cores, matching its ring (e.g. `lfp_decimator_to_ripple_detector_sample_buffer` on cores 2 and 3).
 
 **In/out buffers.** `process()` reads its input buffers, writes its output buffers and returns nothing, like an audio plugin. `pipeline.cpp` declares every buffer and passes the buffers to each processor's `Connections`, so the data flow is visible in the loop. Chosen for clarity: there is one way to hand over data.
@@ -155,7 +155,6 @@ Ring lfp_decimator_to_ripple_detector_sample_ring;
 Ring ripple_detector_to_trigger_ripples_event_ring;
 
 void core1() {
-    // Processors
     NeuropixelsInput<{.port = 6363}> neuropixels_input;
 
     while (next_pass()) {
@@ -166,14 +165,12 @@ void core1() {
 }
 
 void core2() {
-    // Processors
     IirFilter<{.highpass = 300, .lowpass = 6000}> ap_filter;
     SpikeDetector<{.threshold = -50}>             spike_detector;
     Decimator                                     lfp_decimator;   // factor 30 comes from its two stream types
     Trigger                                       trigger;
     PCIeParallelOutput                            pcie_parallel_output;
 
-    // Connections, all owned by the engine
     Buffer ap_filter_to_spike_detector_sample_buffer;
     Buffer spike_detector_to_trigger_spikes_event_buffer;
     Buffer trigger_to_pcie_parallel_output_event_buffer;
@@ -198,7 +195,6 @@ void core2() {
 }
 
 void core3() {
-    // Processors
     RippleDetector<{.threshold = 3}> ripple_detector;
 
     while (next_pass()) {

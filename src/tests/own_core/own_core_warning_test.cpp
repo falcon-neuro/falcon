@@ -11,13 +11,11 @@
 using TestStream = StreamInfo<32, 30000.0, float>;
 
 void core1() {
-    // Processors
     SignalGenerator<TestStream, {}> signal_generator{"signal_generator"};
     EventGenerator<TestStream, {.rate = 4}> generator{"generator"};
     EventLogger<Slots<Slot<"generator_output", EventBuffer<ScheduledEvent, 1>>>> event_logger{
         "event_logger"};
 
-    // Connections
     SampleBuffer<TestStream> signal_generator_output_buffer;
     EventBuffer<ScheduledEvent, 1> generator_output_buffer;
 
