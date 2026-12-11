@@ -233,17 +233,21 @@ inline void add_logger_of(PipelineGraph& graph, ProcessorId processor_id) {
     return text;
 }
 
-// The pipeline of src/pipelines/monotonous_event_pipeline.cpp as a graph: an EventGenerator on
-// core 1, whose events a ring carries to an EventLogger on core 2.
+// The pipeline of src/pipelines/monotonous_event_pipeline.cpp as a graph: a SignalGenerator on
+// core 1, whose stream a ring carries to an EventGenerator on core 2, whose events a ring carries
+// to an EventLogger on core 3.
 [[nodiscard]] inline PipelineGraph monotonous_event_graph() {
     PipelineGraph graph;
     graph.name = "Monotonous event";
     graph.description = "An EventGenerator's events, logged one by one.";
+    const ProcessorId signal_generator = add_named(
+        graph, {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 1});
     const ProcessorId generator = add_named(
-        graph, {.type_name = "EventGenerator", .name = "dummy_generator", .core_number = 1});
+        graph, {.type_name = "EventGenerator", .name = "dummy_generator", .core_number = 2});
     const ProcessorId logger =
-        add_named(graph, {.type_name = "EventLogger", .name = "example_logger", .core_number = 2});
+        add_named(graph, {.type_name = "EventLogger", .name = "example_logger", .core_number = 3});
     set_option(graph, generator, {.option_name = "rate", .value = "4"});
+    connect_output_to_input(graph, signal_generator, generator);
     connect_output_to_slots(graph, generator, logger, "inputs");
     return graph;
 }
@@ -252,22 +256,34 @@ inline void add_logger_of(PipelineGraph& graph, ProcessorId processor_id) {
 inline constexpr std::string_view MONOTONOUS_EVENT_CODE = R"(#include "core/engine.cpp"
 #include "processors/event_generator.cpp"
 #include "processors/event_logger.cpp"
+#include "processors/signal_generator.cpp"
 
-EventRing<ScheduledEvent, 1, 64> dummy_generator_output_ring_to_core2{"dummy_generator_output_ring_to_core2"};
+using SignalGeneratorStream = StreamInfo<32, 30000.0, float>;
+
+SampleRing<SignalGeneratorStream, 64> signal_generator_output_ring_to_core2{"signal_generator_output_ring_to_core2"};
+EventRing<ScheduledEvent, 1, 64> dummy_generator_output_ring_to_core3{"dummy_generator_output_ring_to_core3"};
 
 void core1() {
-    EventGenerator<{.rate = 4}> dummy_generator{"dummy_generator"};
+    SignalGenerator<SignalGeneratorStream, {.first_channel = 0, .last_channel = 31, .sampling_rate = 30000, .waveform = Waveform::Sine, .frequency = 10, .amplitude = 100, .phase_step_per_channel = 1, .lfp_frequency = 0, .lfp_amplitude = 0, .ripple_frequency = 180, .ripple_burst_duration_milliseconds = 80, .ripple_background_amplitude = 10, .minimum_busy_spin_microseconds = 10}> signal_generator{"signal_generator"};
 
     while (next_pass()) {
-        dummy_generator.process({.output = dummy_generator_output_ring_to_core2});
+        signal_generator.process({.output = signal_generator_output_ring_to_core2});
     }
 }
 
 void core2() {
+    EventGenerator<SignalGeneratorStream, {.rate = 4}> dummy_generator{"dummy_generator"};
+
+    while (next_pass()) {
+        dummy_generator.process({.input = signal_generator_output_ring_to_core2, .output = dummy_generator_output_ring_to_core3});
+    }
+}
+
+void core3() {
     EventLogger<Slots<Slot<"dummy_generator_output", EventBuffer<ScheduledEvent, 1>>>, {.style = LoggingStyle::EveryEvent}> example_logger{"example_logger"};
 
     while (next_pass()) {
-        example_logger.process({.inputs = {dummy_generator_output_ring_to_core2}});
+        example_logger.process({.inputs = {dummy_generator_output_ring_to_core3}});
     }
 }
 
@@ -275,31 +291,45 @@ int main(int argument_count, char** arguments) {
     return run_on_cores(argument_count, arguments, {
         {.core_number = 1, .entry_point = core1},
         {.core_number = 2, .entry_point = core2},
+        {.core_number = 3, .entry_point = core3},
     });
 }
 )";
 
 // The same pipeline as a person wrote it for an engine that takes a run's name: without a header,
-// with comments, a layout and names of its own, and an option left out.
+// with comments, a layout and names of its own, and options left out.
 inline constexpr std::string_view MONOTONOUS_EVENT_BY_HAND =
     R"(// EventGenerator emits an event 4 times a second, EventLogger logs each one.
 #include "../core/engine.cpp"
 #include "../processors/event_generator.cpp"
 #include "../processors/event_logger.cpp"
+#include "../processors/signal_generator.cpp"
+
+using Signal = StreamInfo<32, 30000.0, float>;
 
 // Connections
+SampleRing<Signal, 64> signal_to_dummy_generator{"signal_to_dummy_generator"};
 EventRing<ScheduledEvent, 1, 64> dummy_generator_to_example_logger_events{
     "dummy_generator_to_example_logger_events"};
 
 void first_core() {
-    EventGenerator<{.rate = 4}> dummy_generator{"dummy_generator"};
+    SignalGenerator<Signal, {}> signal_generator{"signal_generator"};
 
     while (next_pass()) {
-        dummy_generator.process({.output = dummy_generator_to_example_logger_events});
+        signal_generator.process({.output = signal_to_dummy_generator});
     }
 }
 
 void second_core() {
+    EventGenerator<Signal, {.rate = 4}> dummy_generator{"dummy_generator"};
+
+    while (next_pass()) {
+        dummy_generator.process({.input = signal_to_dummy_generator,
+                                 .output = dummy_generator_to_example_logger_events});
+    }
+}
+
+void third_core() {
     EventLogger<Slots<Slot<"dummy_generator_output", EventBuffer<ScheduledEvent, 1>>>>
         example_logger{"example_logger"};
 
@@ -312,7 +342,8 @@ void second_core() {
 
 int main() {
     return run_on_cores("monotonous_event", {{.core_number = 1, .entry_point = first_core},
-                                             {.core_number = 2, .entry_point = second_core}});
+                                             {.core_number = 2, .entry_point = second_core},
+                                             {.core_number = 3, .entry_point = third_core}});
 }
 )";
 
@@ -601,7 +632,7 @@ inline void test_reader_takes_a_core_that_is_not_realtime(Failures& failures) {
         return;
     }
     expect_text_holds(failures, "the graph that was read", described(*read),
-                      "core 8 (not realtime): dummy_generator\n");
+                      "core 8 (not realtime): signal_generator\n");
     const WrittenText written = write_pipeline(*read);
     expect_text_holds(failures, "the text written from it", text_or_problem_of(written),
                       "{.core_number = 8, .entry_point = core8, .is_realtime = false},");
@@ -1007,30 +1038,31 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                                                       .part = "EventGenerator<",
                                                       .with = "Oscillator<",
                                                   })),
-                      "line 8: `Oscillator` is no kind of processor");
+                      "line 20: `Oscillator` is no kind of processor");
     expect_text_holds(failures, "an option the kind doesn't have",
                       refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                                   {
                                                       .part = ".rate = 4",
                                                       .with = ".speed = 4",
                                                   })),
-                      "line 8: a EventGenerator has no option speed");
+                      "line 20: a EventGenerator has no option speed");
     expect_text_holds(failures, "a variable outside the cores' functions",
                       refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                                   {
                                                       .part = "void core1",
                                                       .with = "static int count = 0;\nvoid core1",
                                                   })),
-                      "line 7: the reader doesn't read what starts with `static`");
+                      "line 11: the reader doesn't read what starts with `static`");
     expect_text_holds(
         failures, "a type that is named once and used for several",
         refusal_of_text(replaced_in(
             MONOTONOUS_EVENT_CODE,
             {
                 .part = "void core1",
-                .with = "using QuickGenerator = EventGenerator<{.rate = 4}>;\nvoid core1",
+                .with = "using QuickGenerator = EventGenerator<SignalGeneratorStream, {.rate = "
+                        "4}>;\nvoid core1",
             })),
-        "line 7: the reader reads `using` for a stream alone");
+        "line 11: the reader reads `using` for a stream alone");
     expect_text_holds(
         failures, "a buffer that no output writes",
         refusal_of_text(replaced_in(SPIKE_DETECTOR_CODE,
@@ -1044,18 +1076,18 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
         refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                     {
                                         .part = "        example_logger.process({.inputs = "
-                                                "{dummy_generator_output_ring_to_core2}});\n",
+                                                "{dummy_generator_output_ring_to_core3}});\n",
                                         .with = "",
                                     })),
         "example_logger is declared, and the loop never calls it");
-    expect_text_holds(failures, "a stream that the file doesn't name",
-                      refusal_of_text(replaced_in(
-                          MONOTONOUS_EVENT_CODE,
-                          {
-                              .part = "EventGenerator<{.rate = 4}> dummy_generator",
-                              .with = "SignalGenerator<Stream, {.frequency = 5}> dummy_generator",
-                          })),
-                      "line 8: `Stream` names no stream of this file");
+    expect_text_holds(
+        failures, "a stream that the file doesn't name",
+        refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
+                                    {
+                                        .part = "SignalGenerator<SignalGeneratorStream, {",
+                                        .with = "SignalGenerator<Stream, {",
+                                    })),
+        "line 12: `Stream` names no stream of this file");
     expect_text_holds(
         failures, "an option whose value names a stream",
         refusal_of_text(replaced_in(SPIKE_DETECTOR_CODE,
@@ -1078,9 +1110,9 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                       refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                                   {
                                                       .part = ".entry_point = core1",
-                                                      .with = ".entry_point = core3",
+                                                      .with = ".entry_point = core4",
                                                   })),
-                      "main() names core3, which the file doesn't define");
+                      "main() names core4, which the file doesn't define");
     expect_text_holds(
         failures, "a list in braces for a port that takes one connection",
         refusal_of_text(replaced_in(SPIKE_DETECTOR_CODE,
