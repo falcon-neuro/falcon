@@ -34,7 +34,7 @@ struct FileStreamerOptions {
 
     /// The file to play, e.g. /data/session1/CSC1.ncs: a Neuralynx .ncs file, which holds one
     /// channel. A path that doesn't start with / starts from the pipeline's folder.
-    FilePath file_path = "";
+    FilePath<".ncs"> file_path = "";
     /// The recording's sampling rate, in Hz, as the file's header gives it. It must equal the rate
     /// of the stream.
     double sampling_rate = 32768;
@@ -45,25 +45,6 @@ struct FileStreamerOptions {
     /// its start, or no more samples come while the pipeline keeps running.
     AtFileEnd at_file_end = AtFileEnd::StopPipeline;
 };
-
-// Whether a path ends in this extension, in any case: a file copied from Windows may say .NCS.
-[[nodiscard]] constexpr bool has_file_extension(const Str& path, std::string_view extension) {
-    const std::string_view text = path.c_str();
-    if (text.size() < extension.size()) {
-        return false;
-    }
-    const std::string_view ending = text.substr(text.size() - extension.size());
-    for (std::size_t index = 0; index < extension.size(); ++index) {
-        const char character = ending[index];
-        const char lower_character = character >= 'A' && character <= 'Z'
-                                         ? static_cast<char>(character - 'A' + 'a')
-                                         : character;
-        if (lower_character != extension[index]) {
-            return false;
-        }
-    }
-    return true;
-}
 
 // A Neuralynx .ncs file as "Neuralynx Data File Formats" describes it (section Continuously
 // Sampled Record): a text header of 16 KiB, then packed little-endian records of a u64 timestamp in
@@ -340,9 +321,6 @@ private:
 /// so it needs a core of its own.
 template <typename OutputStreamInfo, FileStreamerOptions options>
 struct FileStreamer : NeedsItsOwnCore {
-    static_assert(options.file_path.c_str()[0] != '\0', "the file to play must be given");
-    static_assert(has_file_extension(options.file_path, ".ncs"),
-                  "FileStreamer plays .ncs files only so far: the file's name must end in .ncs");
     static_assert(OutputStreamInfo::channels == 1,
                   "a .ncs file holds one channel, so the stream must have one");
     static_assert(options.sampling_rate > 0, "the sampling rate must be above 0");

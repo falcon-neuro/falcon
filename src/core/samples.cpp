@@ -3,7 +3,10 @@
 #include <array>
 #include <concepts>
 #include <cstddef>
+#include <initializer_list>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include "logger.cpp"
 
@@ -52,10 +55,82 @@ struct Str {
     [[nodiscard]] constexpr const char* c_str() const { return characters.data(); }
 };
 
-// A file that must exist and that the processor reads. The designer offers a picker of files for
-// an option of this type, and a plain text field for a Str.
+// Whether a text ends in this ending, its capitals taken as small letters: a file copied from
+// Windows may say .NCS.
+[[nodiscard]] constexpr bool has_ending_in_any_case(std::string_view text,
+                                                    std::string_view small_letter_ending) {
+    if (text.size() < small_letter_ending.size()) {
+        return false;
+    }
+    const std::string_view text_ending = text.substr(text.size() - small_letter_ending.size());
+    for (std::size_t index = 0; index < small_letter_ending.size(); ++index) {
+        const char character = text_ending[index];
+        const char small_character = character >= 'A' && character <= 'Z'
+                                         ? static_cast<char>(character - 'A' + 'a')
+                                         : character;
+        if (small_character != small_letter_ending[index]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The end of a file's name that tells its kind, e.g. the ".ncs" of FilePath<".ncs">.
+template <std::size_t SizeWithZero>
+struct FileKind {
+    std::array<char, SizeWithZero> characters{};
+
+    // No capitals, since a path's capitals are compared as small letters; and no character that
+    // could end the kind or the type where the designer reads it back from the type's name.
+    // NOLINTNEXTLINE(modernize-avoid-c-arrays)
+    consteval FileKind(const char (&text)[SizeWithZero]) {
+        if (SizeWithZero < 3 || text[0] != '.') {
+            throw std::invalid_argument("a kind of file starts with a dot, e.g. .ncs");
+        }
+        for (std::size_t index = 0; index < SizeWithZero - 1; ++index) {
+            const char character = text[index];
+            const bool is_allowed = (character >= 'a' && character <= 'z') ||
+                                    (character >= '0' && character <= '9') || character == '.';
+            if (!is_allowed) {
+                throw std::invalid_argument(
+                    "a kind of file holds small letters, digits and dots only, e.g. .ap.bin");
+            }
+            characters[index] = character;
+        }
+    }
+
+    [[nodiscard]] constexpr std::string_view view() const {
+        return {characters.data(), SizeWithZero - 1};
+    }
+};
+
+// A file that must exist and that the processor reads, of one of the kinds named, e.g.
+// FilePath<".ncs", ".nrd">. The designer offers a picker of files for an option of this type,
+// and a plain text field for a Str.
+template <FileKind... Kinds>
 struct FilePath : Str {
-    using Str::Str;
+    static_assert(sizeof...(Kinds) > 0,
+                  "a FilePath names the kinds of file it takes, e.g. FilePath<\".ncs\">");
+
+    // So that an options struct that leaves its FilePath out doesn't compile with an empty path.
+    FilePath() = delete;
+
+    consteval FilePath(const char* text) : Str(text) {
+        const std::string_view path = c_str();
+        if (path.empty()) {
+            throw std::invalid_argument("no file is chosen for this option");
+        }
+        if (!(has_ending_in_any_case(path, Kinds.view()) || ...)) {
+            std::string message = "the file's name must end in";
+            bool is_first_kind = true;
+            for (const std::string_view kind : {Kinds.view()...}) {
+                message += is_first_kind ? " " : " or ";
+                message += kind;
+                is_first_kind = false;
+            }
+            throw std::invalid_argument(message + ", in small or capital letters");
+        }
+    }
 };
 
 // A folder that must exist. The designer offers a picker of folders for an option of this type.

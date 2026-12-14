@@ -2437,7 +2437,7 @@ private:
     // Whether an option is a path that the picker sets, and whether of a file or of a folder.
     [[nodiscard]] static std::optional<PickedKind> picked_kind_of(const OptionDescription& option) {
         const std::string_view type = option.type;
-        if (type == "FilePath") {
+        if (is_file_path_type(type)) {
             return PickedKind::File;
         }
         if (type == "DirectoryPath") {

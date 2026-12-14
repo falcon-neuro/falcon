@@ -337,15 +337,22 @@ inline constexpr std::string_view OUTPUT_STREAM_PARAMETER_NAME = "OutputStreamIn
     return std::string_view(option.type).starts_with("std::array<");
 }
 
+// Whether a type, as the compiler prints it, is a FilePath, which names the kinds of file it
+// takes, e.g. FilePath<".ncs">.
+[[nodiscard]] inline bool is_file_path_type(std::string_view type) {
+    return type.starts_with("FilePath<");
+}
+
 // Whether the elements of a list option are braced lists themselves, as a struct's are. They
 // aren't where an element is a number, a yes or no, or a text.
 [[nodiscard]] inline bool has_braced_elements(const OptionDescription& option) {
-    constexpr std::array<std::string_view, 7> plain_element_types{
-        "double", "float", "int", "bool", "Str", "FilePath", "DirectoryPath",
+    constexpr std::array<std::string_view, 6> plain_element_types{
+        "double", "float", "int", "bool", "Str", "DirectoryPath",
     };
     const std::vector<std::string> list_type_arguments = type_arguments(option.type);
     return list_type_arguments.empty() ||
-           !std::ranges::contains(plain_element_types, list_type_arguments.front());
+           !(std::ranges::contains(plain_element_types, list_type_arguments.front()) ||
+             is_file_path_type(list_type_arguments.front()));
 }
 
 // The elements of a list option's value, each as written, or none for a value that isn't a list
