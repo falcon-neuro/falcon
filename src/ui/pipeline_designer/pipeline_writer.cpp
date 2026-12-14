@@ -5,9 +5,11 @@
 #include <cstddef>
 #include <expected>
 #include <format>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include "core/own_core.cpp"
 #include "core_layout.cpp"
@@ -129,6 +131,86 @@ inline constexpr std::string_view OUTPUT_STREAM_PARAMETER_NAME = "OutputStreamIn
         without_spaces_around(parameter.substr(0, parameter.find('=')));
     return without_spaces_around(
         declaration.substr(0, declaration.size() - template_parameter_name(parameter).size()));
+}
+
+// --- Texts in quotes ---
+
+// A text as pipeline.cpp writes it in double quotes. A control character, e.g. a line break, is
+// written as three octal digits: a hexadecimal escape would take the digits after it along.
+[[nodiscard]] inline std::string string_literal_of(std::string_view text) {
+    constexpr unsigned first_printable = 0x20U;
+    constexpr unsigned delete_character = 0x7FU;
+    std::string literal = "\"";
+    for (const char character : text) {
+        const auto code = static_cast<unsigned>(static_cast<unsigned char>(character));
+        if (character == '"' || character == '\\') {
+            literal += '\\';
+            literal += character;
+        } else if (code < first_printable || code == delete_character) {
+            literal += std::format("\\{:03o}", code);
+        } else {
+            literal += character;
+        }
+    }
+    literal += '"';
+    return literal;
+}
+
+// The text that a value of pipeline.cpp holds in double quotes; none for a value that is anything
+// else, or has an escape this doesn't know.
+[[nodiscard]] inline std::optional<std::string> text_of_string_literal(std::string_view literal) {
+    constexpr std::size_t most_octal_digits = 3;
+    constexpr unsigned octal_base = 8;
+    constexpr std::array simple_escapes{
+        std::pair{'\\', '\\'}, std::pair{'"', '"'},  std::pair{'\'', '\''}, std::pair{'?', '?'},
+        std::pair{'n', '\n'},  std::pair{'t', '\t'}, std::pair{'r', '\r'},
+    };
+    const auto is_octal_digit = [](char character) { return character >= '0' && character <= '7'; };
+    literal = without_spaces_around(literal);
+    if (!literal.starts_with('"')) {
+        return std::nullopt;
+    }
+    std::string text;
+    std::size_t position = 1;
+    while (position < literal.size()) {
+        const char character = literal.at(position);
+        if (character == '"') {
+            return position + 1 == literal.size() ? std::optional<std::string>(text) : std::nullopt;
+        }
+        if (character != '\\') {
+            text += character;
+            ++position;
+            continue;
+        }
+        ++position;
+        if (position >= literal.size()) {
+            return std::nullopt;
+        }
+        const char escaped = literal.at(position);
+        if (is_octal_digit(escaped)) {
+            unsigned code = 0;
+            std::size_t digit_count = 0;
+            while (digit_count < most_octal_digits && position < literal.size() &&
+                   is_octal_digit(literal.at(position))) {
+                code = (code * octal_base) + static_cast<unsigned>(literal.at(position) - '0');
+                ++position;
+                ++digit_count;
+            }
+            if (code > std::numeric_limits<unsigned char>::max()) {
+                return std::nullopt;
+            }
+            text += static_cast<char>(code);
+            continue;
+        }
+        const auto* const simple =
+            std::ranges::find(simple_escapes, escaped, &std::pair<char, char>::first);
+        if (simple == simple_escapes.end()) {
+            return std::nullopt;
+        }
+        text += simple->second;
+        ++position;
+    }
+    return std::nullopt;
 }
 
 // --- Options that are lists ---
@@ -258,8 +340,8 @@ inline constexpr std::string_view OUTPUT_STREAM_PARAMETER_NAME = "OutputStreamIn
 // Whether the elements of a list option are braced lists themselves, as a struct's are. They
 // aren't where an element is a number, a yes or no, or a text.
 [[nodiscard]] inline bool has_braced_elements(const OptionDescription& option) {
-    constexpr std::array<std::string_view, 5> plain_element_types{
-        "double", "float", "int", "bool", "Str",
+    constexpr std::array<std::string_view, 7> plain_element_types{
+        "double", "float", "int", "bool", "Str", "FilePath", "DirectoryPath",
     };
     const std::vector<std::string> list_type_arguments = type_arguments(option.type);
     return list_type_arguments.empty() ||

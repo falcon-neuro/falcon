@@ -24,6 +24,7 @@
 #include <vector>
 #include "../common/colours.cpp"
 #include "../common/crosshair_cursor.cpp"
+#include "../common/file_picker.cpp"
 #include "../common/fonts.cpp"
 #include "../common/icons.cpp"
 #include "../common/instrument.cpp"
@@ -132,6 +133,7 @@ public:
             render_below_top_bar(whole_space, bar_height, build_outcome);
         }
         ImGui::PopStyleVar();
+        render_file_picker();
         remove_requested_processor();
         keep_pipeline_if_changed();
         remember_panel_sizes();
@@ -204,7 +206,8 @@ private:
         block_rectangles_.clear();
         is_mouse_over_picked_or_fitting_port_ = false;
         processor_under_mouse_.reset();
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        // Escape in the picker is the picker's alone.
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape) && !file_picker_.is_open()) {
             leave_on_escape();
         }
         hops_ = hops_of_graph();
@@ -458,6 +461,14 @@ private:
         std::string text;
     };
     std::optional<RefusedTypedName> refused_typed_name_;
+    // An option of a processor, by its place in the processor's options.
+    struct OptionPlace {
+        ProcessorId processor = 0;
+        std::size_t option_index = 0;
+    };
+    FilePicker file_picker_;
+    // The option whose key opened the picker, which gets the path chosen in it.
+    std::optional<OptionPlace> option_being_picked_;
     // Whether, in this frame, the mouse is over the picked port or over one that fits it: the
     // ports whose row handles a click itself while a port is picked.
     bool is_mouse_over_picked_or_fitting_port_ = false;
@@ -2089,8 +2100,15 @@ private:
                     ImGui::Dummy(ImVec2(0.0f, gap_between_options));
                 }
                 ImGui::PushID(option.name);
-                render_option_input(option, processor->option_values.at(option_index));
+                std::string& value = processor->option_values.at(option_index);
+                const bool is_picker_asked = render_option_input(option, value);
                 ImGui::PopID();
+                if (const std::optional<PickedKind> kind = picked_kind_of(option);
+                    is_picker_asked && kind.has_value()) {
+                    option_being_picked_ =
+                        OptionPlace{.processor = processor->id, .option_index = option_index};
+                    file_picker_.open(*kind, start_folders_of_picker(*kind, value));
+                }
             }
             ++option_index;
         }
@@ -2386,28 +2404,110 @@ private:
     }
 
     // The input for an option's value. An option whose type is a fixed list of values has a list
-    // to choose from, and an option that is a number has a box that takes a number only (see
-    // render_number_box). Every other option has a text field, and so
-    // has a number whose value isn't written as one plain number, e.g. a default that the
-    // processor's source writes as a calculation.
-    static void render_value_input(const OptionDescription& option, std::string& value) {
+    // to choose from, an option that is a number has a box that takes a number only (see
+    // render_number_box), and a path has a text field with a key that opens the picker. Every
+    // other option has a text field, and so has a number whose value isn't written as one plain
+    // number, e.g. a default that the processor's source writes as a calculation. Returns whether
+    // the picker is asked for.
+    [[nodiscard]] static bool render_value_input(const OptionDescription& option,
+                                                 std::string& value) {
         if (!option.choices.empty()) {
             render_choice_box(option, value);
-            return;
+            return false;
         }
         if (is_decimal_option(option)) {
             if (const std::optional<double> number = number_written_as<double>(value)) {
                 render_number_box(value, *number, name_of_option_box(option));
-                return;
+                return false;
             }
         }
         if (is_whole_number_option(option)) {
             if (const std::optional<int> number = number_written_as<int>(value)) {
                 render_number_box(value, *number, name_of_option_box(option));
-                return;
+                return false;
             }
         }
+        if (const std::optional<PickedKind> kind = picked_kind_of(option)) {
+            return render_path_field(option, value, *kind);
+        }
         render_text_field("##value", value);
+        return false;
+    }
+
+    // Whether an option is a path that the picker sets, and whether of a file or of a folder.
+    [[nodiscard]] static std::optional<PickedKind> picked_kind_of(const OptionDescription& option) {
+        const std::string_view type = option.type;
+        if (type == "FilePath") {
+            return PickedKind::File;
+        }
+        if (type == "DirectoryPath") {
+            return PickedKind::Folder;
+        }
+        return std::nullopt;
+    }
+
+    // A text field for a path, with a key at its right that opens the picker. Returns whether the
+    // key was clicked.
+    [[nodiscard]] static bool render_path_field(const OptionDescription& option, std::string& value,
+                                                PickedKind kind) {
+        const char* const key_label = icon("folder-open-line");
+        const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+        const float key_width =
+            ImGui::CalcTextSize(key_label).x + (2.0f * ImGui::GetStyle().FramePadding.x);
+        const float field_width = ImGui::CalcItemWidth() - key_width - gap;
+        ImGui::BeginGroup();
+        ImGui::SetNextItemWidth(std::max(1.0f, field_width));
+        render_text_field("##value", value);
+        ImGui::SameLine(0.0f, gap);
+        const bool is_clicked = instrument_key(key_label);
+        name_last_item_for_ui_driver({"options_panel", "pick", option.name});
+        render_item_tooltip(kind == PickedKind::File ? "Choose a file." : "Choose a folder.");
+        ImGui::EndGroup();
+        return is_clicked;
+    }
+
+    // Where the picker opens: in the folder of the path the option holds, else in the pipeline's
+    // folder, else in the home folder, whichever is first that can be read. A path that doesn't
+    // start with / starts from the pipeline's folder, as the engine takes it.
+    [[nodiscard]] std::vector<std::filesystem::path> start_folders_of_picker(
+        PickedKind kind, const std::string& value) const {
+        std::vector<std::filesystem::path> folders;
+        const std::optional<std::string> text = text_of_string_literal(value);
+        if (text.has_value() && !text->empty()) {
+            std::filesystem::path path(*text);
+            if (path.is_relative() && directory_.has_value()) {
+                path = *directory_ / path;
+            }
+            if (kind == PickedKind::Folder) {
+                folders.push_back(path);
+            }
+            folders.push_back(path.parent_path());
+        }
+        if (directory_.has_value()) {
+            folders.push_back(*directory_);
+        }
+        const char* const home = std::getenv("HOME");
+        if (home != nullptr && !std::string_view(home).empty()) {
+            folders.emplace_back(home);
+        }
+        return folders;
+    }
+
+    // Draws the picker while it is open, and gives the path chosen in it to the option that
+    // opened it, written as pipeline.cpp writes a text.
+    void render_file_picker() {
+        const std::optional<std::filesystem::path> chosen = file_picker_.render();
+        if (chosen.has_value() && option_being_picked_.has_value()) {
+            GraphProcessor* processor = graph_.find_processor(option_being_picked_->processor);
+            if (processor != nullptr &&
+                option_being_picked_->option_index < processor->option_values.size()) {
+                processor->option_values.at(option_being_picked_->option_index) =
+                    string_literal_of(chosen->string());
+            }
+        }
+        if (!file_picker_.is_open()) {
+            option_being_picked_.reset();
+        }
     }
 
     // What a filtered field's callback needs: the text it edits and the characters it takes.
@@ -2507,8 +2607,10 @@ private:
     }
 
     // One option in the options panel: its name with its type and default, the input for its
-    // value, what the option is, and a button that puts the default back.
-    static void render_option_input(const OptionDescription& option, std::string& value) {
+    // value, what the option is, and a button that puts the default back. Returns whether the
+    // picker is asked for.
+    [[nodiscard]] static bool render_option_input(const OptionDescription& option,
+                                                  std::string& value) {
         const std::string type_and_default =
             std::format("{}, {} by default", option.type, option.default_value);
         render_name_with_note(option.name, type_and_default.c_str());
@@ -2517,7 +2619,7 @@ private:
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, input_hovered_colour);
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, input_active_colour);
         ImGui::SetNextItemWidth(-FLT_MIN);
-        render_value_input(option, value);
+        const bool is_picker_asked = render_value_input(option, value);
         name_last_item_for_ui_driver({"options_panel", "input", option.name});
         ImGui::PopStyleColor(3);
         render_panel_note(option.description);
@@ -2529,6 +2631,7 @@ private:
                 value = option.default_value;
             }
         }
+        return is_picker_asked;
     }
 
     [[nodiscard]] static bool has_port(const ProcessorDescription& type, PortDirection direction) {

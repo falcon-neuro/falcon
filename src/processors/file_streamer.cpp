@@ -34,7 +34,7 @@ struct FileStreamerOptions {
 
     /// The file to play, e.g. /data/session1/CSC1.ncs: a Neuralynx .ncs file, which holds one
     /// channel. A path that doesn't start with / starts from the pipeline's folder.
-    Str file_path = "";
+    FilePath file_path = "";
     /// The recording's sampling rate, in Hz, as the file's header gives it. It must equal the rate
     /// of the stream.
     double sampling_rate = 32768;

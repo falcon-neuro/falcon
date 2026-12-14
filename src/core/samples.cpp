@@ -52,6 +52,17 @@ struct Str {
     [[nodiscard]] constexpr const char* c_str() const { return characters.data(); }
 };
 
+// A file that must exist and that the processor reads. The designer offers a picker of files for
+// an option of this type, and a plain text field for a Str.
+struct FilePath : Str {
+    using Str::Str;
+};
+
+// A folder that must exist. The designer offers a picker of folders for an option of this type.
+struct DirectoryPath : Str {
+    using Str::Str;
+};
+
 // --- Streams and samples ---
 
 template <int ChannelCount, double SampleRate, typename SampleType>
