@@ -15,6 +15,7 @@ Develop new version of Falcon (_Ciliberti & Kloosterman, 2017 J. Neural Eng. 14 
 
 ## In progress
 - Engine: [docs/ongoing_work/engine.md](../docs/ongoing_work/engine.md).
+- Processors, one file each: [docs/ongoing_work/processors/](../docs/ongoing_work/processors/), e.g. `file_streamer.md`. engine.md keeps what every processor relies on.
 - Generator: [docs/ongoing_work/generator.md](../docs/ongoing_work/generator.md).
 - Pipeline designer: [docs/ongoing_work/pipeline_designer.md](../docs/ongoing_work/pipeline_designer.md).
 - Ephys viewer: [docs/ongoing_work/ephys_viewer.md](../docs/ongoing_work/ephys_viewer.md).
