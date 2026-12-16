@@ -16,10 +16,6 @@
 // What a processor dragged out of the panel carries: its place in ALL_PROCESSORS, a std::size_t.
 inline constexpr const char* PROCESSOR_TYPE_PAYLOAD = "falcon_processor_type";
 
-[[nodiscard]] inline const char* port_direction_name(PortDirection direction) {
-    return direction == PortDirection::Input ? "input" : "output";
-}
-
 [[nodiscard]] inline const char* port_kind_name(PortKind kind) {
     switch (kind) {
         case PortKind::Samples:
@@ -34,17 +30,8 @@ inline constexpr const char* PROCESSOR_TYPE_PAYLOAD = "falcon_processor_type";
     return "";
 }
 
-// "input of samples, optional": what a port is, in a few words.
-[[nodiscard]] inline std::string port_summary(const PortDescription& port) {
-    return std::format("{} of {}{}{}", port_direction_name(port.direction),
-                       port_kind_name(port.kind), port.has_slots ? ", any number" : "",
-                       port.is_optional ? ", optional" : "");
-}
-
-// Lists every processor Falcon was built with, grouped by kind, each with what its own source says
-// of it: its description, its options and its connections, which a click on its row shows and
-// hides. The info icon beside an option or a connection shows its description. A processor is
-// dragged from here into a core of the pipeline designer.
+// Lists every processor Falcon was built with, grouped by kind. A processor is dragged from here
+// into a core of the pipeline designer.
 class ProcessorsPanel {
 public:
     static void render() {
@@ -63,22 +50,17 @@ private:
     static constexpr ImVec4 faint_colour{0.431f, 0.396f, 0.341f, 1.0f};
     static constexpr ImVec4 hovered_row_colour{0.902f, 0.957f, 0.937f, 1.0f};
     static constexpr ImVec4 pressed_row_colour{0.839f, 0.918f, 0.886f, 1.0f};
-    static constexpr ImVec4 transparent{0.0f, 0.0f, 0.0f, 0.0f};
     static constexpr float row_rounding = 6.0f;
-    static constexpr ImVec2 row_padding{8.0f, 7.0f};
-    static constexpr float gap_between_rows = 2.0f;
-    // How far right of the panel's padding every text starts, so that a row's highlight has room
-    // left of its name.
+    static constexpr float row_border_width = 1.0f;
+    static constexpr float row_height = 30.0f;
+    static constexpr float gap_between_rows = 5.0f;
+    // How far right of the panel's padding the titles and the processors' icons start, so that a
+    // card has room left of its icon.
     static constexpr float text_inset = 6.0f;
     // An icon is shown in the size of the grid it is drawn on, where its strokes are sharpest.
     static constexpr float icon_size = 24.0f;
     static constexpr float gap_after_icon = 8.0f;
     static constexpr float gap_above_group = 14.0f;
-    static constexpr float details_indent = 14.0f;
-    static constexpr float gap_above_details = 4.0f;
-    static constexpr float gap_under_details = 10.0f;
-    static constexpr float gap_above_details_label = 10.0f;
-    static constexpr float gap_above_entry = 4.0f;
     static constexpr float half = 0.5f;
 
     static void move_cursor_to_text_inset() {
@@ -114,120 +96,46 @@ private:
         }
     }
 
+    // A card that looks like a block of the pipeline, as a thing to pick up and put down there.
     static void render_processor(const ProcessorDescription& processor,
                                  std::size_t processor_index) {
         ImGui::PushID(processor.name);
-        const float text_left = ImGui::GetCursorScreenPos().x + text_inset;
-        // ImGui's header takes the row's clicks and keys and draws its highlight under the mouse.
-        // Its own label and triangle are left out: the name and a chevron are drawn over it.
-        ImGui::PushStyleColor(ImGuiCol_Header, transparent);
-        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, hovered_row_colour);
-        ImGui::PushStyleColor(ImGuiCol_HeaderActive, pressed_row_colour);
-        ImGui::PushStyleColor(ImGuiCol_Text, transparent);
+        ImGui::PushStyleColor(ImGuiCol_Button, CARD_COLOUR);
+        ImGui::PushStyleColor(ImGuiCol_Border, CARD_BORDER_COLOUR);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hovered_row_colour);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, pressed_row_colour);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, row_rounding);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, row_padding);
-        const bool is_open = ImGui::CollapsingHeader("##row");
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, row_border_width);
+        ImGui::Button("##row", ImVec2(ImGui::GetContentRegionAvail().x, row_height));
         name_last_item_for_ui_driver({"panel", processor.name});
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor(4);
-        draw_icon_name_and_chevron_on_last_row(processor, text_left, is_open);
+        draw_contents_of_last_row(processor);
         render_drag_source(processor, processor_index);
-        if (is_open) {
-            render_details(processor, text_left);
-        }
         ImGui::PopID();
     }
 
-    // The processor's icon and name at the row's left and, at its right, a chevron that points
-    // right while the row is closed and down while it is open. A processor without an icon keeps
-    // the icon's room, so that the names stand in one column.
-    static void draw_icon_name_and_chevron_on_last_row(const ProcessorDescription& processor,
-                                                       float text_left, bool is_open) {
+    // The processor's icon and name and, at the card's right, a grip, which says that the card can
+    // be dragged. A processor without an icon keeps the icon's room, so that the names stand in
+    // one column.
+    static void draw_contents_of_last_row(const ProcessorDescription& processor) {
         const ImVec2 row_top_left = ImGui::GetItemRectMin();
-        const ImVec2 row_bottom_right = ImGui::GetItemRectMax();
-        const float row_middle = (row_top_left.y + row_bottom_right.y) * half;
-        const float text_top =
-            row_top_left.y +
-            ((row_bottom_right.y - row_top_left.y - ImGui::GetTextLineHeight()) * half);
-        const char* chevron = is_open ? icon("arrow-down-s-line") : icon("arrow-right-s-line");
-        const float chevron_left =
-            row_bottom_right.x - row_padding.x - ImGui::CalcTextSize(chevron).x;
+        const float icon_left = row_top_left.x + text_inset;
+        const float icon_top = row_top_left.y + ((row_height - icon_size) * half);
+        const float text_top = row_top_left.y + ((row_height - ImGui::GetTextLineHeight()) * half);
+        const char* grip = icon("draggable");
+        const float grip_left =
+            ImGui::GetItemRectMax().x - text_inset - ImGui::CalcTextSize(grip).x;
         ImDrawList* draw_list = ImGui::GetWindowDrawList();
         draw_picture(draw_list, icon_of_processor(processor),
                      {
-                         .top_left = ImVec2(text_left, row_middle - (icon_size * half)),
+                         .top_left = ImVec2(icon_left, icon_top),
                          .size = ImVec2(icon_size, icon_size),
                      },
                      TEXT_COLOUR);
-        draw_list->AddText(ImVec2(text_left + icon_size + gap_after_icon, text_top),
+        draw_list->AddText(ImVec2(icon_left + icon_size + gap_after_icon, text_top),
                            ImGui::GetColorU32(TEXT_COLOUR), processor.name);
-        draw_list->AddText(ImVec2(chevron_left, text_top), ImGui::GetColorU32(faint_colour),
-                           chevron);
-    }
-
-    // What the processor's source says of it, under its row and indented from its name, with a
-    // hairline down the left that ties it to the row.
-    static void render_details(const ProcessorDescription& processor, float text_left) {
-        // Half a pixel puts a line of one pixel on one column of pixels instead of across two.
-        constexpr float half_pixel = 0.5f;
-        ImGui::Indent(text_inset + details_indent);
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
-                               text_inset);
-        ImGui::Dummy(ImVec2(0.0f, gap_above_details));
-        const float details_top = ImGui::GetCursorScreenPos().y;
-        ImGui::TextUnformatted(processor.description);
-        render_styled_text(processor.file, PANEL_NOTE_SIZE, FontStyle::Regular, faint_colour);
-
-        if (!processor.options.empty()) {
-            render_details_label("Options");
-            for (const OptionDescription& option : processor.options) {
-                const std::string value =
-                    std::format("{}, {} by default", option.type, option.default_value);
-                render_entry({
-                    .name = option.name,
-                    .explanation = option.description,
-                    .what_it_is = value.c_str(),
-                });
-            }
-        }
-
-        render_details_label("Connections");
-        for (const PortDescription& port : processor.ports) {
-            const std::string summary = port_summary(port);
-            render_entry({
-                .name = port.name,
-                .explanation = port.description,
-                .what_it_is = summary.c_str(),
-            });
-        }
-        const float details_bottom = ImGui::GetItemRectMax().y;
-        ImGui::Dummy(ImVec2(0.0f, gap_under_details));
-        ImGui::PopTextWrapPos();
-        ImGui::Unindent(text_inset + details_indent);
-        ImGui::GetWindowDrawList()->AddLine(ImVec2(text_left + half_pixel, details_top),
-                                            ImVec2(text_left + half_pixel, details_bottom),
-                                            ImGui::GetColorU32(CARD_BORDER_COLOUR));
-    }
-
-    // The name of a part of the details: the options or the connections.
-    static void render_details_label(const char* text) {
-        ImGui::Dummy(ImVec2(0.0f, gap_above_details_label));
-        render_styled_text(text, PANEL_NOTE_SIZE, FontStyle::Bold, faint_colour);
-    }
-
-    // An option or a connection, as the details show it.
-    struct Entry {
-        const char* name;
-        const char* explanation;
-        const char* what_it_is;
-    };
-
-    // The entry's name, with an info icon that explains it, and under it, fainter, what it is.
-    static void render_entry(const Entry& entry) {
-        ImGui::Dummy(ImVec2(0.0f, gap_above_entry));
-        ImGui::TextUnformatted(entry.name);
-        render_info_icon(entry.explanation);
-        render_styled_text(entry.what_it_is, PANEL_NOTE_SIZE, FontStyle::Regular, faint_colour);
+        draw_list->AddText(ImVec2(grip_left, text_top), ImGui::GetColorU32(faint_colour), grip);
     }
 
     // The dragged processor's name follows the mouse in a tooltip of ImGui's own.

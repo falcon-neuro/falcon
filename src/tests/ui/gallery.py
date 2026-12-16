@@ -568,51 +568,11 @@ def example_pipeline(picture_path):
         picture_at_rest(designer, picture_path)
 
 
-def panel_entry_under(designer, name):
-    """The entry of the processors panel that stands right under the named one."""
-    entry = designer.target(name)
-    entries_under = [target for target_name, target in designer.targets().items()
-                     if target_name.startswith("panel/") and target.top > entry.top]
-    return min(entries_under, key=lambda target: target.top)
-
-
 @designer_picture
 def processors_panel_entry_under_the_mouse(picture_path):
     with designer_of_an_empty_pipeline() as designer:
         mouse_over(designer, "panel/SpikeDetector")
         designer.picture(picture_path)
-
-
-@designer_picture
-def processors_panel_entry_opened(picture_path):
-    with designer_of_an_empty_pipeline() as designer:
-        designer.click("panel/SpikeDetector")
-        picture_at_rest(designer, picture_path)
-
-
-@designer_picture
-def processors_panel_info_tooltip(picture_path):
-    with designer_of_an_empty_pipeline() as designer:
-        designer.click("panel/SpikeDetector")
-        opened = designer.target("panel/SpikeDetector")
-        entry_under = panel_entry_under(designer, "panel/SpikeDetector")
-        # An "(i)" has no name. The last one stands right of a connection's name, in the last
-        # line but one of what the opened entry shows: the lines are tried from the bottom, each
-        # along the panel's left half.
-        first_point_with_a_tooltip(
-            designer,
-            points_between(opened.left, opened.bottom, opened.point()[0], entry_under.top,
-                           step_across=8, step_down=-6),
-            lit_by_the_mouse=("panel/SpikeDetector", entry_under.name))
-        designer.picture(picture_path)
-
-
-@designer_picture
-def processors_panel_that_scrolls(picture_path):
-    with designer_of_an_empty_pipeline() as designer:
-        designer.click("panel/SignalGenerator")
-        designer.click("panel/RippleDetector")
-        picture_at_rest(designer, picture_path)
 
 
 @designer_picture
