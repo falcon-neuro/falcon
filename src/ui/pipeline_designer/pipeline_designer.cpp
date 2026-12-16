@@ -174,6 +174,7 @@ private:
             }
             last_selected_processor_ = selected_processor_;
         }
+        const float processors_panel_width = ProcessorsPanel::width();
         const RightPanel right_panel = shown_right_panel();
         const bool is_right_panel_shown = right_panel != RightPanel::None;
         // The panel keeps the cores' area a width worth working in, also in a window made narrow.
@@ -268,7 +269,6 @@ private:
         render_bottom_bar(ImVec2(whole_space.x, bar_height));
     }
 
-    static constexpr float processors_panel_width = 300.0f;
     static constexpr float narrowest_right_panel = 240.0f;
     static constexpr float narrowest_cores_area = 300.0f;
     static constexpr float panel_edge_width = 6.0f;
@@ -1667,7 +1667,7 @@ private:
 
     // Called right after a core's box, which it makes a place to drop a processor dragged from the
     // panel or by its block; ImGui marks the box while one is dragged over it. The processor goes
-    // to the given place of the core's list.
+    // to the given place of the core's list, and one from the panel gets its options shown.
     void accept_dropped_processor(const CoreListPlace& place) {
         if (!ImGui::BeginDragDropTarget()) {
             return;
@@ -1677,7 +1677,8 @@ private:
             if (std::cmp_equal(payload->DataSize, sizeof(processor_index))) {
                 std::memcpy(&processor_index, payload->Data, sizeof(processor_index));
                 if (processor_index < ALL_PROCESSORS.size()) {
-                    graph_.add_processor(ALL_PROCESSORS.at(processor_index), place);
+                    selected_processor_ =
+                        graph_.add_processor(ALL_PROCESSORS.at(processor_index), place);
                 }
             }
         }

@@ -388,6 +388,11 @@ class Designer:
             raise DesignerError(f"dropping {type_name} into core {core} added {sorted(new_names)}")
         return new_names.pop()
 
+    def close_options_panel(self):
+        """Closes the options panel, which a drop from the panel opens, so that the cores have its
+        room: what lies past their area's edge can't be pointed at."""
+        self.click("options_panel/close")
+
     def connect(self, output, input_port):
         """Clicks an output and then an input, each a (processor, port name), and fails when that
         didn't connect them: a test's graph must not lack a connection the test counts on."""

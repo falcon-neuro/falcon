@@ -39,12 +39,18 @@ def kinds_taken_by_inputs_of(type_name):
     each kind is picked in turn, and an input takes that kind unless it says that it takes
     another."""
     with Designer() as designer:
+        def add_processor(added_type_name, core):
+            # Four cores side by side need the options panel's room.
+            name = designer.add_processor(added_type_name, core)
+            designer.close_options_panel()
+            return name
+
         sources = {
-            SAMPLES: (designer.add_processor("SignalGenerator", core=0), "output"),
-            EVENTS: (designer.add_processor("EventGenerator", core=1), "output"),
-            STATE_VALUE: (designer.add_processor("RippleDetector", core=2), "is_in_lockout"),
+            SAMPLES: (add_processor("SignalGenerator", core=0), "output"),
+            EVENTS: (add_processor("EventGenerator", core=1), "output"),
+            STATE_VALUE: (add_processor("RippleDetector", core=2), "is_in_lockout"),
         }
-        processor = designer.add_processor(type_name, core=3)
+        processor = add_processor(type_name, core=3)
         taken = {input_name: set() for input_name in inputs_of(designer, processor)}
         for kind, (source, output_name) in sources.items():
             designer.click(port(source, "output", output_name))

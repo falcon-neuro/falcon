@@ -168,6 +168,7 @@ def test_processors_that_dont_need_their_own_core_share_one():
         designer.add_processor("IirFilter", core=0)
         designer.add_processor("SpikeDetector", core=0)
         designer.add_processor("Trigger", core=0)
+        designer.close_options_panel()
         designer.add_processor("Capture", core=0)
         assert not designer.has_target("core/0/sharing_warning")
 
@@ -177,6 +178,7 @@ def test_shared_core_is_shown_before_any_compilation_and_compiles_once_left():
         _, _, logger = generator_into_logger(designer, logger_core=0)
         assert designer.has_target("core/0/sharing_warning")
         assert build_state(designer)["state"] == "none"
+        designer.close_options_panel()
         designer.drag_to_drop_place(f"block/{logger}/handle", core=2)
         designer.drop()
         assert not designer.has_target("core/0/sharing_warning")

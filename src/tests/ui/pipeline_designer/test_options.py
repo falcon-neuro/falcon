@@ -37,6 +37,7 @@ def test_block_shows_none_of_its_options_which_the_panel_alone_shows():
 def test_click_on_a_blocks_name_opens_its_options_and_escape_closes_them():
     with Designer() as designer:
         detector = designer.add_processor("SpikeDetector", core=0)
+        designer.close_options_panel()
         assert designer.state()["selected"] is None
         assert not designer.has_target("options_panel")
 

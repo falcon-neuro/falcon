@@ -34,7 +34,8 @@ from typing import NamedTuple
 UI_TESTS_DIRECTORY = Path(__file__).resolve().parent
 sys.path.insert(0, str(UI_TESTS_DIRECTORY / "pipeline_designer"))
 # These are imported after the path they are found on.
-from designer_driver import LEFT_BUTTON, OUTPUT_DIRECTORY, Designer, port  # noqa: E402
+from designer_driver import LEFT_BUTTON, OUTPUT_DIRECTORY, port  # noqa: E402
+from designer_driver import Designer as TestDesigner  # noqa: E402
 from screenshot import read_ppm, write_png  # noqa: E402
 from test_adding import cores_listed_in  # noqa: E402
 from test_remembered import drag_edge  # noqa: E402
@@ -51,6 +52,16 @@ ATTEMPTS_AT_A_PASSING_STATE = 8
 
 # The pictures in their order, each as its screen and the function that takes it.
 PICTURES = []
+
+
+class Designer(TestDesigner):
+    """The tests' driver, but a processor added leaves no options panel open: a picture shows that
+    panel only where it is about it, and the cores have its room."""
+
+    def add_processor(self, type_name, core, drop_place=None):
+        new_name = super().add_processor(type_name, core, drop_place)
+        self.close_options_panel()
+        return new_name
 
 
 def picture_of(screen):
@@ -727,6 +738,7 @@ def add_processor_to_any_core(designer, type_name, core):
     """As the driver's add_processor, for a core whose box may lie beyond the window's edge."""
     names_before = set(designer.processors())
     drop_into_core(designer, f"panel/{type_name}", core)
+    designer.close_options_panel()
     (new_name,) = set(designer.processors()) - names_before
     return new_name
 

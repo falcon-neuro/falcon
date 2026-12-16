@@ -34,6 +34,20 @@ inline constexpr const char* PROCESSOR_TYPE_PAYLOAD = "falcon_processor_type";
 // into a core of the pipeline designer.
 class ProcessorsPanel {
 public:
+    // As wide as the card with the longest name needs.
+    [[nodiscard]] static float width() {
+        push_ui_font(PANEL_TEXT_SIZE, FontStyle::Regular);
+        float longest_name = 0.0f;
+        for (const ProcessorDescription& processor : ALL_PROCESSORS) {
+            longest_name = std::max(longest_name, ImGui::CalcTextSize(processor.name).x);
+        }
+        const float grip_width = ImGui::CalcTextSize(icon("draggable")).x;
+        pop_ui_font();
+        const float card_width = text_inset + icon_size + gap_after_icon + longest_name +
+                                 gap_before_grip + grip_width + text_inset;
+        return card_width + (ImGui::GetStyle().WindowPadding.x * 2.0f);
+    }
+
     static void render() {
         push_ui_font(PANEL_TEXT_SIZE, FontStyle::Regular);
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
@@ -60,6 +74,9 @@ private:
     // An icon is shown in the size of the grid it is drawn on, where its strokes are sharpest.
     static constexpr float icon_size = 24.0f;
     static constexpr float gap_after_icon = 8.0f;
+    // Wider than a scrollbar, which takes its room from the cards in a low window: the longest
+    // name then still ends left of the grip.
+    static constexpr float gap_before_grip = 16.0f;
     static constexpr float gap_above_group = 14.0f;
     static constexpr float half = 0.5f;
 

@@ -59,6 +59,27 @@ def test_processor_dragged_from_the_panel_sits_unconnected_in_its_core():
         assert designer.rows(0) == [[(generator, 0), (logger, 1)]]
 
 
+def test_processor_dragged_from_the_panel_has_its_options_panel_open():
+    with Designer() as designer:
+        assert not designer.has_target("options_panel")
+        generator = designer.add_processor("EventGenerator", core=0)
+        assert designer.state()["selected"] == generator
+        assert designer.has_target("options_panel")
+        # The options shown are always those of the one dropped last.
+        logger = designer.add_processor("EventLogger", core=1)
+        assert designer.state()["selected"] == logger
+
+
+def test_processor_moved_to_another_core_does_not_open_its_options_panel():
+    with Designer() as designer:
+        trigger = designer.add_processor("Trigger", core=0)
+        designer.close_options_panel()
+        designer.drag_to_drop_place(f"block/{trigger}/handle", core=1)
+        designer.drop()
+        assert designer.processors()[trigger]["core"] == 1
+        assert designer.state()["selected"] is None
+
+
 def test_a_second_processor_of_a_type_gets_a_name_of_its_own():
     with Designer() as designer:
         designer.add_processor("Trigger", core=0)
