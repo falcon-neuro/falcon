@@ -502,10 +502,11 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
     return name + "Stream";
 }
 
-// A stream's rate as written in its type. A whole number gets ".0": the type takes a double, and
-// a template argument isn't turned from a whole number into one.
-[[nodiscard]] inline std::string rate_text_of(double rate) {
-    std::string text = std::format("{}", rate);
+// A number as pipeline.cpp writes a double, with the fewest digits that read back as the same
+// double. A whole number gets ".0": a template argument that is a double isn't taken from a whole
+// number, and -0 would lose its sign.
+[[nodiscard]] inline std::string double_literal_of(double number) {
+    std::string text = std::format("{}", number);
     if (text.find_first_of(".e") == std::string::npos) {
         text += ".0";
     }
@@ -519,7 +520,7 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
         if (const std::optional<GraphStream> stream = stream_started_by(processor)) {
             declarations += std::format("using {} = StreamInfo<{}, {}, float>;\n",
                                         stream_name_of(processor.name), stream->channel_count,
-                                        rate_text_of(stream->rate));
+                                        double_literal_of(stream->rate));
         }
     }
     return declarations;

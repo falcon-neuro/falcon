@@ -14,7 +14,8 @@
 #include "pipeline_reader.cpp"
 #include "pipeline_writer.cpp"
 
-// Reads the text of an IIR filter's coefficients file. What isn't certain is refused with a
+// Reads and writes the text of an IIR filter's coefficients file, and moves the coefficients into
+// and out of the options of an IirFilter in the graph. What isn't certain is refused with a
 // sentence for the user: it never reads a guess.
 
 // A second-order section's coefficients, all divided by its a0.
@@ -32,7 +33,7 @@ struct IirCoefficients {
     std::vector<SectionCoefficients> sections;
 };
 
-// The coefficients that a text holds, or why it can't be read.
+// The coefficients that a text or a processor holds, or why they can't be read.
 using ReadCoefficients = std::expected<IirCoefficients, std::string>;
 
 // What the lines read up to now have given.
@@ -198,4 +199,134 @@ struct CoefficientsReadSoFar {
         ++line_number;
     }
     return checked_coefficients(read);
+}
+
+// The coefficients as the text of a file, from which read_coefficients() reads the same doubles.
+// Empty for a filter without sections, which has no coefficients yet.
+[[nodiscard]] inline std::string coefficients_text_of(const IirCoefficients& coefficients) {
+    if (coefficients.sections.empty()) {
+        return "";
+    }
+    std::string text =
+        std::format("##\n# sampling_rate = {}\n# nstages = {}\n##\n{}\n",
+                    coefficients.sampling_rate, coefficients.sections.size(), coefficients.gain);
+    for (const SectionCoefficients& section : coefficients.sections) {
+        text += std::format("{} {} {} 1 {} {}\n", section.b0, section.b1, section.b2, section.a1,
+                            section.a2);
+    }
+    return text;
+}
+
+// --- The options of an IirFilter ---
+
+inline constexpr std::string_view DESIGN_RATE_OPTION_NAME = "design_rate";
+inline constexpr std::string_view GAIN_OPTION_NAME = "gain";
+inline constexpr std::string_view SECTIONS_OPTION_NAME = "sections";
+
+// A coefficient under the name that a section has for it in pipeline.cpp.
+struct NamedCoefficient {
+    std::string_view name;
+    double SectionCoefficients::* member = nullptr;
+};
+
+// In the order in which pipeline.cpp has to name them.
+inline constexpr std::array<NamedCoefficient, 5> NAMED_COEFFICIENTS{
+    NamedCoefficient{.name = ".b0", .member = &SectionCoefficients::b0},
+    NamedCoefficient{.name = ".b1", .member = &SectionCoefficients::b1},
+    NamedCoefficient{.name = ".b2", .member = &SectionCoefficients::b2},
+    NamedCoefficient{.name = ".a1", .member = &SectionCoefficients::a1},
+    NamedCoefficient{.name = ".a2", .member = &SectionCoefficients::a2},
+};
+
+// Puts the coefficients into the options of an IirFilter.
+inline void set_coefficients(GraphProcessor& processor, const IirCoefficients& coefficients) {
+    std::vector<std::string> sections;
+    for (const SectionCoefficients& section : coefficients.sections) {
+        std::vector<std::string> parts;
+        parts.reserve(NAMED_COEFFICIENTS.size());
+        for (const NamedCoefficient& coefficient : NAMED_COEFFICIENTS) {
+            parts.push_back(std::format("{} = {}", coefficient.name,
+                                        double_literal_of(section.*coefficient.member)));
+        }
+        sections.push_back(std::format("{{{}}}", joined_with_commas(parts)));
+    }
+    std::size_t option_index = 0;
+    for (const OptionDescription& option : processor.type->options) {
+        std::string& value = processor.option_values.at(option_index);
+        if (option.name == DESIGN_RATE_OPTION_NAME) {
+            value = double_literal_of(coefficients.sampling_rate);
+        } else if (option.name == GAIN_OPTION_NAME) {
+            value = double_literal_of(coefficients.gain);
+        } else if (option.name == SECTIONS_OPTION_NAME) {
+            value = held_list_of(sections);
+        }
+        ++option_index;
+    }
+}
+
+// The section that one element of the option's list is, or none for one that doesn't name every
+// coefficient with a plain number.
+[[nodiscard]] inline std::optional<SectionCoefficients> section_written_as(
+    std::string_view element) {
+    const std::vector<std::string> parts =
+        parts_between_commas(inside_of_braces(element).value_or(std::string_view{}));
+    if (parts.size() != NAMED_COEFFICIENTS.size()) {
+        return std::nullopt;
+    }
+    SectionCoefficients section;
+    std::size_t part_index = 0;
+    for (const NamedCoefficient& coefficient : NAMED_COEFFICIENTS) {
+        const std::string_view part = parts.at(part_index);
+        const std::size_t equals_position = part.find('=');
+        if (equals_position == std::string_view::npos ||
+            without_spaces_around(part.substr(0, equals_position)) != coefficient.name) {
+            return std::nullopt;
+        }
+        const std::optional<double> number =
+            finite_number_of(without_spaces_around(part.substr(equals_position + 1)));
+        if (!number.has_value()) {
+            return std::nullopt;
+        }
+        section.*coefficient.member = *number;
+        ++part_index;
+    }
+    return section;
+}
+
+// The coefficients that the options of an IirFilter hold. A person may have written them in a way
+// that only a compiler can read, e.g. 1.0 / 3.0, which is refused.
+[[nodiscard]] inline ReadCoefficients coefficients_of(const GraphProcessor& processor) {
+    IirCoefficients coefficients;
+    const std::string_view design_rate =
+        option_or_constant_text(processor, DESIGN_RATE_OPTION_NAME).value_or(std::string_view{});
+    const std::string_view gain =
+        option_or_constant_text(processor, GAIN_OPTION_NAME).value_or(std::string_view{});
+    const std::optional<double> design_rate_number = finite_number_of(design_rate);
+    const std::optional<double> gain_number = finite_number_of(gain);
+    if (!design_rate_number.has_value()) {
+        return std::unexpected(
+            std::format("design_rate is \"{}\", which isn't a plain number", design_rate));
+    }
+    if (!gain_number.has_value()) {
+        return std::unexpected(std::format("gain is \"{}\", which isn't a plain number", gain));
+    }
+    coefficients.sampling_rate = *design_rate_number;
+    coefficients.gain = *gain_number;
+    const std::optional<std::vector<std::string>> elements = list_elements_of(
+        option_or_constant_text(processor, SECTIONS_OPTION_NAME).value_or(std::string_view{}),
+        true);
+    if (!elements.has_value()) {
+        return std::unexpected("sections isn't a list in braces");
+    }
+    for (const std::string& element : *elements) {
+        const std::optional<SectionCoefficients> section = section_written_as(element);
+        if (!section.has_value()) {
+            return std::unexpected(
+                std::format("section {} must name b0, b1, b2, a1 and a2 in this order, each with a "
+                            "plain number, but it is {}",
+                            coefficients.sections.size() + 1, element));
+        }
+        coefficients.sections.push_back(*section);
+    }
+    return coefficients;
 }

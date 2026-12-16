@@ -1,5 +1,5 @@
 // Tests the pipeline's writer and reader (src/ui/pipeline_designer/pipeline_writer.cpp and
-// pipeline_reader.cpp) and the reader of a filter's coefficients file (coefficients_file.cpp)
+// pipeline_reader.cpp) and the same of a filter's coefficients file (coefficients_file.cpp)
 // without the UI: it builds graphs, writes them, reads texts, and holds each result against what is
 // expected. It prints a line for each test and exits with 1 if one failed. run.py in this folder
 // runs it.
@@ -1484,6 +1484,152 @@ inline void test_coefficients_file_is_refused(Failures& failures) {
     }
 }
 
+// Coefficients whose numbers are hard to write: digits to the last one, both exponents, a whole
+// number beyond an int, and a zero with a sign.
+[[nodiscard]] inline IirCoefficients coefficients_hard_to_write() {
+    return {
+        .sampling_rate = 24414.0625,
+        .gain = 3.405376527201278e-05,
+        .sections =
+            {
+                {
+                    .b0 = 1.0,
+                    .b1 = -1.9969646746572696,
+                    .b2 = 1.0000000000000007,
+                    .a1 = -1.9836738821022504,
+                    .a2 = 0.9841039031665898,
+                },
+                {
+                    .b0 = 5000000000.0,
+                    .b1 = -0.0,
+                    .b2 = 2.5e+22,
+                    .a1 = 0.1 + 0.2,
+                    .a2 = 5e-324,
+                },
+            },
+    };
+}
+
+inline void test_coefficients_are_written_as_a_file(Failures& failures) {
+    const IirCoefficients coefficients = coefficients_hard_to_write();
+    const std::string text = coefficients_text_of(coefficients);
+    expect_equal_texts(failures, "the text", text,
+                       "##\n# sampling_rate = 24414.0625\n# nstages = 2\n##\n"
+                       "3.405376527201278e-05\n"
+                       "1 -1.9969646746572696 1.0000000000000007 1 -1.9836738821022504 "
+                       "0.9841039031665898\n"
+                       "5e+09 -0 2.5e+22 1 0.30000000000000004 5e-324\n");
+    expect_equal_texts(failures, "the text that was read back", described(read_coefficients(text)),
+                       described(ReadCoefficients(coefficients)));
+    expect_equal_texts(failures, "a filter without sections",
+                       coefficients_text_of({.sampling_rate = 0, .gain = 1, .sections = {}}), "");
+}
+
+inline void test_coefficients_go_through_a_pipeline_file(Failures& failures) {
+    PipelineGraph graph;
+    const ProcessorId generator =
+        add_named(graph, {.type_name = "SignalGenerator", .name = "signal_generator"});
+    const ProcessorId filter =
+        add_named(graph, {.type_name = "IirFilter", .name = "iir_filter", .core_number = 2});
+    const ProcessorId detector = add_named(
+        graph, {.type_name = "SpikeDetector", .name = "spike_detector", .core_number = 2});
+    connect_output_to_input(graph, generator, filter);
+    connect_output_to_input(graph, filter, detector);
+    add_logger_of(graph, detector);
+    expect_equal_texts(failures, "a new filter",
+                       described(coefficients_of(processor_of(graph, filter))),
+                       "sampling rate 0, gain 1\n");
+
+    const IirCoefficients coefficients = coefficients_hard_to_write();
+    set_coefficients(processor_of(graph, filter), coefficients);
+    const std::string written = text_or_problem_of(write_pipeline(graph));
+    expect_text_holds(
+        failures, "the filter's declaration", written,
+        "IirFilter<SignalGeneratorStream, IirFilterOptions<2>{.design_rate = 24414.0625, "
+        ".gain = 3.405376527201278e-05, .sections = {{"
+        "{.b0 = 1.0, .b1 = -1.9969646746572696, .b2 = 1.0000000000000007, "
+        ".a1 = -1.9836738821022504, .a2 = 0.9841039031665898}, "
+        "{.b0 = 5e+09, .b1 = -0.0, .b2 = 2.5e+22, .a1 = 0.30000000000000004, .a2 = 5e-324}}}}>");
+    const ReadPipeline read = read_pipeline(written, ALL_PROCESSORS);
+    if (!read.has_value()) {
+        failures.push_back(std::format("what was written wasn't read: {}", read.error()));
+        return;
+    }
+    const auto filter_read =
+        std::ranges::find(read->processors, std::string_view("iir_filter"), &GraphProcessor::name);
+    if (filter_read == read->processors.end()) {
+        failures.emplace_back("the graph that was read back has no iir_filter");
+        return;
+    }
+    expect_equal_texts(failures, "the coefficients read back from the pipeline",
+                       described(coefficients_of(*filter_read)),
+                       described(ReadCoefficients(coefficients)));
+}
+
+// An option of an IirFilter as a person may have written it, and a part of what its refusal says.
+struct RefusedCoefficientOption {
+    std::string_view what;
+    OptionValue option_value;
+    std::string_view reason;
+};
+
+inline void test_coefficients_only_a_compiler_reads_are_refused(Failures& failures) {
+    const std::vector<RefusedCoefficientOption> refused_options{
+        {
+            .what = "a rate that is computed",
+            .option_value = {.option_name = "design_rate", .value = "30.0 * 1000.0"},
+            .reason = "design_rate is \"30.0 * 1000.0\"",
+        },
+        {
+            .what = "a gain with a digit separator",
+            .option_value = {.option_name = "gain", .value = "1'000.0"},
+            .reason = "gain is \"1'000.0\"",
+        },
+        {
+            .what = "sections that are no list",
+            .option_value = {.option_name = "sections", .value = "spike_sections"},
+            .reason = "sections isn't a list in braces",
+        },
+        {
+            .what = "a section without names",
+            .option_value = {.option_name = "sections", .value = "{{1.0, 2.0, 1.0, 0.0, 0.0}}"},
+            .reason = "section 1 must name b0, b1, b2, a1 and a2",
+        },
+        {
+            .what = "a second section that lacks a coefficient",
+            .option_value =
+                {
+                    .option_name = "sections",
+                    .value = "{{.b0 = 1.0, .b1 = 2.0, .b2 = 1.0, .a1 = 0.0, .a2 = 0.0}, "
+                             "{.b0 = 1.0, .b1 = 2.0, .b2 = 1.0, .a1 = 0.0}}",
+                },
+            .reason = "section 2 must name b0, b1, b2, a1 and a2",
+        },
+        {
+            .what = "a coefficient that is computed",
+            .option_value =
+                {
+                    .option_name = "sections",
+                    .value = "{{.b0 = 1.0 / 3.0, .b1 = 2.0, .b2 = 1.0, .a1 = 0.0, "
+                             ".a2 = 0.0}}",
+                },
+            .reason = "section 1 must name b0, b1, b2, a1 and a2",
+        },
+    };
+    for (const RefusedCoefficientOption& refused : refused_options) {
+        PipelineGraph graph;
+        const ProcessorId filter =
+            add_named(graph, {.type_name = "IirFilter", .name = "iir_filter"});
+        set_option(graph, filter, refused.option_value);
+        const ReadCoefficients read = coefficients_of(processor_of(graph, filter));
+        if (read.has_value()) {
+            failures.push_back(std::format("{} was read as:\n{}", refused.what, described(read)));
+            continue;
+        }
+        expect_text_holds(failures, refused.what, read.error(), refused.reason);
+    }
+}
+
 struct NamedTest {
     std::string_view name;
     void (*run)(Failures&);
@@ -1629,6 +1775,18 @@ inline void test_writer_s_lines_of_each_processor_are_its_declaration_and_its_ca
         {
             .name = "coefficients_file_is_refused",
             .run = test_coefficients_file_is_refused,
+        },
+        {
+            .name = "coefficients_are_written_as_a_file",
+            .run = test_coefficients_are_written_as_a_file,
+        },
+        {
+            .name = "coefficients_go_through_a_pipeline_file",
+            .run = test_coefficients_go_through_a_pipeline_file,
+        },
+        {
+            .name = "coefficients_only_a_compiler_reads_are_refused",
+            .run = test_coefficients_only_a_compiler_reads_are_refused,
         },
     };
     std::size_t failed_count = 0;
