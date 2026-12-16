@@ -6,7 +6,7 @@ Documentation: <https://falcon-neuro.org>
 
 ## Status
 
-A new engine is in development. Installation instructions will follow with its first release.
+A new engine is under development. Installation instructions will follow with its first release.
 
 ## Origins
 
