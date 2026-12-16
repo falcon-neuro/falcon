@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["numpy", "matplotlib"]
+# dependencies = ["numpy", "matplotlib", "pyside6-essentials"]
 # ///
 """Plots a file that Capture wrote. The file describes itself: its first line is JSON that names
 each connection (a slot) and says how its records are laid out. Chunks follow, each a u32 for the
