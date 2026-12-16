@@ -4,11 +4,13 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <filesystem>
 #include <format>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -18,8 +20,8 @@
 #include "shared_capture.cpp"
 #include "trace_renderer.cpp"
 
-// The viewer, which takes the place of the designer: the signals of the run that goes on, as the
-// pipeline's Captures share them, each sample stream connected to one.
+// The viewer, which takes the place of the designer: the signals and the events of the run that
+// goes on, as the pipeline's Captures share them, one connection below the other.
 class LiveViewer {
 public:
     // `pipeline_directory` is none for a pipeline that lies in no folder, which can't run.
@@ -39,16 +41,23 @@ public:
             next_search_time_ = ImGui::GetTime() + seconds_between_searches;
             search_run(pipeline_directory->filename());
         }
-        if (streams_.empty()) {
+        if (connections_.empty()) {
             render_centred_note(note_.c_str());
             ImGui::EndChild();
             return;
         }
         render_view_settings();
         const float view_width = std::max(ImGui::GetContentRegionAvail().x - label_width, 1.0f);
-        for (ShownStream& stream : streams_) {
-            take_new_records(stream);
-            render_stream(stream, view_width);
+        // All are taken before any is drawn, since events are placed by a stream's latest sample.
+        for (ShownConnection& connection : connections_) {
+            take_new_records(connection);
+        }
+        for (ShownConnection& connection : connections_) {
+            if (connection.renderer != nullptr) {
+                render_stream(connection, view_width);
+            } else {
+                render_events(connection, view_width);
+            }
         }
         ImGui::EndChild();
     }
@@ -56,24 +65,36 @@ public:
 private:
     static constexpr double seconds_between_searches = 0.25;
     static constexpr float label_width = 48.0f;
-    static constexpr float row_height = 48.0f;
+    static constexpr float signal_row_height = 150.0f;
+    static constexpr float event_row_height = 24.0f;
     static constexpr float row_gap = 2.0f;
+    static constexpr float tick_width = 2.0f;
     static constexpr float shortest_view_seconds = 0.01f;
     static constexpr float longest_view_seconds = 30.0f;
 
-    // One sample stream connected to a Capture, and what of it is drawn.
-    struct ShownStream {
+    // One connection of a Capture, and what of it is drawn.
+    struct ShownConnection {
         std::size_t capture_index = 0;
         std::size_t slot_index = 0;
         std::uint64_t next_number = 0;
         std::uint64_t lost_count = 0;
-        std::unique_ptr<TraceRenderer> renderer;
+        std::unique_ptr<TraceRenderer> renderer;  // of a sample stream; null for events
+        // Of events: the records of those in view, one after the other, the oldest first.
+        std::vector<std::byte> event_records;
+    };
+
+    // Rows of one connection, a row for each channel where it has channels.
+    struct Rows {
+        ImVec2 top_left;  // of the first row, right of the labels
+        // The rows inside the window, which alone are drawn.
+        int first_visible = 0;
+        int end_visible = 0;
     };
 
     // The run's directory in shared memory, whose blocks are open; empty before one is found.
     std::filesystem::path run_directory_;
     std::vector<SharedCapture> captures_;
-    std::vector<ShownStream> streams_;
+    std::vector<ShownConnection> connections_;
     std::vector<std::byte> new_records_;
     // Why nothing shows yet, while nothing does.
     std::string note_;
@@ -84,7 +105,7 @@ private:
     float microvolts_per_half_row_ = 100.0f;
 
     void forget_run() {
-        streams_.clear();
+        connections_.clear();
         captures_.clear();
         run_directory_.clear();
         is_every_block_open_ = false;
@@ -127,45 +148,44 @@ private:
             std::expected<SharedCapture, std::string> capture = SharedCapture::open(entry.path());
             if (capture.has_value()) {
                 captures_.push_back(std::move(*capture));
-                add_streams_of(captures_.size() - 1);
+                add_connections_of(captures_.size() - 1);
             } else {
                 problems.push_back(std::format("{} {}", block_name, capture.error()));
             }
         }
         is_every_block_open_ = problems.empty() && !captures_.empty();
-        if (!streams_.empty()) {
+        if (!connections_.empty()) {
             return;
         }
-        if (!captures_.empty()) {
-            note_ = "Connect a sample stream to a Capture to see it here.";
-        } else if (!problems.empty()) {
+        if (!problems.empty()) {
             note_ = std::format("Waiting for Capture: {}.", problems.front());
         } else {
             note_ = "Connect outputs to a Capture to see them here.";
         }
     }
 
-    void add_streams_of(std::size_t capture_index) {
+    void add_connections_of(std::size_t capture_index) {
         const SharedCapture& capture = captures_[capture_index];
         for (std::size_t slot_index = 0; slot_index < capture.slots().size(); ++slot_index) {
             const SharedSlot& slot = capture.slots()[slot_index];
-            if (!slot.is_sample_stream) {
-                continue;
-            }
-            auto renderer = std::make_unique<TraceRenderer>(TraceRenderer::Stream{
-                .channels = slot.channels,
-                .largest_upload = slot.ring_records,
-            });
-            renderer->set_history_samples(history_samples_of(slot));
             // The ring's oldest records that are still whole, so the view starts full.
             const std::uint64_t count = capture.count(slot_index);
-            streams_.push_back({
+            ShownConnection connection{
                 .capture_index = capture_index,
                 .slot_index = slot_index,
                 .next_number = count >= slot.ring_records ? count - slot.ring_records + 1 : 0,
                 .lost_count = 0,
-                .renderer = std::move(renderer),
-            });
+                .renderer = nullptr,
+                .event_records = {},
+            };
+            if (slot.is_sample_stream) {
+                connection.renderer = std::make_unique<TraceRenderer>(TraceRenderer::Stream{
+                    .channels = slot.channels,
+                    .largest_upload = slot.ring_records,
+                });
+                connection.renderer->set_history_samples(history_samples_of(slot));
+            }
+            connections_.push_back(std::move(connection));
         }
     }
 
@@ -174,15 +194,44 @@ private:
             std::max(1.0, std::round(static_cast<double>(view_seconds_) * slot.rate)));
     }
 
-    [[nodiscard]] const SharedSlot& slot_of(const ShownStream& stream) const {
-        return captures_[stream.capture_index].slots()[stream.slot_index];
+    [[nodiscard]] const SharedSlot& slot_of(const ShownConnection& connection) const {
+        return captures_[connection.capture_index].slots()[connection.slot_index];
     }
 
-    void take_new_records(ShownStream& stream) {
-        const NewRecords taken = captures_[stream.capture_index].take_new_records(
-            stream.slot_index, stream.next_number, new_records_);
-        stream.lost_count += taken.lost_count;
-        stream.renderer->add_records(new_records_, taken.record_count);
+    void take_new_records(ShownConnection& connection) {
+        const NewRecords taken = captures_[connection.capture_index].take_new_records(
+            connection.slot_index, connection.next_number, new_records_);
+        connection.lost_count += taken.lost_count;
+        if (connection.renderer != nullptr) {
+            connection.renderer->add_records(new_records_, taken.record_count);
+        } else {
+            connection.event_records.insert(connection.event_records.end(), new_records_.begin(),
+                                            new_records_.end());
+        }
+    }
+
+    // The stream on whose time axis a Capture's events lie: its first. Null where it has none.
+    [[nodiscard]] const TraceRenderer* time_axis_of(std::size_t capture_index) const {
+        for (const ShownConnection& connection : connections_) {
+            if (connection.capture_index == capture_index && connection.renderer != nullptr) {
+                return connection.renderer.get();
+            }
+        }
+        return nullptr;
+    }
+
+    [[nodiscard]] static std::uint64_t word_at(std::span<const std::byte> record,
+                                               std::size_t offset) {
+        std::uint64_t word = 0;
+        std::memcpy(&word, record.subspan(offset, sizeof(word)).data(), sizeof(word));
+        return word;
+    }
+
+    [[nodiscard]] static bool has_channel(const SharedSlot& slot, std::span<const std::byte> record,
+                                          std::size_t channel) {
+        const std::size_t word_offset =
+            slot.channel_mask_offset + (channel / CHANNELS_PER_MASK_WORD * sizeof(std::uint64_t));
+        return ((word_at(record, word_offset) >> (channel % CHANNELS_PER_MASK_WORD)) & 1U) != 0;
     }
 
     void render_view_settings() {
@@ -193,8 +242,11 @@ private:
             view_seconds_ = std::clamp(view_seconds_, shortest_view_seconds, longest_view_seconds);
         }
         if (ImGui::IsItemDeactivatedAfterEdit()) {
-            for (ShownStream& stream : streams_) {
-                stream.renderer->set_history_samples(history_samples_of(slot_of(stream)));
+            for (ShownConnection& connection : connections_) {
+                if (connection.renderer != nullptr) {
+                    connection.renderer->set_history_samples(
+                        history_samples_of(slot_of(connection)));
+                }
             }
         }
         ImGui::SameLine();
@@ -204,59 +256,152 @@ private:
         microvolts_per_half_row_ = std::max(microvolts_per_half_row_, 1.0f);
     }
 
-    void render_stream(ShownStream& stream, float view_width) {
-        const SharedCapture& capture = captures_[stream.capture_index];
-        const SharedSlot& slot = slot_of(stream);
-        ImGui::PushStyleColor(ImGuiCol_Text, FAINT_TEXT_COLOUR);
-        ImGui::Text("%s · %s · %zu channels at %.0f Hz", capture.name().c_str(), slot.name.c_str(),
-                    slot.channels, slot.rate);
-        if (stream.lost_count > 0) {
-            ImGui::SameLine();
-            ImGui::Text("· %llu samples missed by the viewer",
-                        static_cast<unsigned long long>(stream.lost_count));
+    void render_heading(const ShownConnection& connection, const std::string& description) {
+        const bool is_sample_stream = connection.renderer != nullptr;
+        std::string heading =
+            std::format("{} · {} · {}", captures_[connection.capture_index].name(),
+                        slot_of(connection).name, description);
+        if (connection.lost_count > 0) {
+            heading += std::format(" · {} {} missed by the viewer", connection.lost_count,
+                                   is_sample_stream ? "samples" : "events");
         }
+        ImGui::PushStyleColor(ImGuiCol_Text, FAINT_TEXT_COLOUR);
+        ImGui::TextUnformatted(heading.c_str());
         ImGui::PopStyleColor();
+    }
+
+    // Draws the empty rows of a connection, each with its channel's number where it has channels.
+    static Rows render_rows(const SharedSlot& slot, float view_width) {
+        const int row_count = static_cast<int>(std::max<std::size_t>(slot.channels, 1));
+        const float row_height = slot.is_sample_stream ? signal_row_height : event_row_height;
+        const float row_pitch = row_height + row_gap;
+        ImDrawList* const draw_list = ImGui::GetWindowDrawList();
+        const ImVec2 top_left = ImGui::GetCursorScreenPos();
+        const float visible_top = draw_list->GetClipRectMin().y - top_left.y;
+        const float visible_bottom = draw_list->GetClipRectMax().y - top_left.y;
+        const Rows rows{
+            .top_left = ImVec2(top_left.x + label_width, top_left.y),
+            .first_visible =
+                std::clamp(static_cast<int>(std::floor(visible_top / row_pitch)), 0, row_count),
+            .end_visible =
+                std::clamp(static_cast<int>(std::ceil(visible_bottom / row_pitch)), 0, row_count),
+        };
+        const ImU32 row_colour = ImGui::GetColorU32(CARD_COLOUR);
+        const ImU32 label_colour = ImGui::GetColorU32(FAINT_TEXT_COLOUR);
+        for (int row = rows.first_visible; row < rows.end_visible; ++row) {
+            const float row_top = top_left.y + (static_cast<float>(row) * row_pitch);
+            draw_list->AddRectFilled(ImVec2(rows.top_left.x, row_top),
+                                     ImVec2(rows.top_left.x + view_width, row_top + row_height),
+                                     row_colour);
+            if (slot.channels > 0) {
+                const std::string label = std::format("{}", row);
+                draw_list->AddText(
+                    ImVec2(top_left.x, row_top + (0.5f * (row_height - ImGui::GetFontSize()))),
+                    label_colour, label.c_str());
+            }
+        }
+        ImGui::Dummy(ImVec2(label_width + view_width,
+                            (static_cast<float>(row_count) * row_pitch) - row_gap));
+        return rows;
+    }
+
+    void render_stream(ShownConnection& stream, float view_width) {
+        const SharedSlot& slot = slot_of(stream);
+        render_heading(stream, std::format("{} channels at {:.0f} Hz", slot.channels, slot.rate));
         if (!stream.renderer->is_usable()) {
             ImGui::TextUnformatted("The GPU can't draw this stream.");
             return;
         }
         stream.renderer->reduce({
             .width = static_cast<int>(view_width),
-            .row_height = row_height,
+            .row_height = signal_row_height,
             .microvolts_per_half_row = microvolts_per_half_row_,
         });
-        const auto channel_count = static_cast<int>(slot.channels);
-        const float row_pitch = row_height + row_gap;
-        ImDrawList* const draw_list = ImGui::GetWindowDrawList();
-        const ImVec2 top_left = ImGui::GetCursorScreenPos();
-        // Only the rows inside the window are drawn.
-        const float visible_top = draw_list->GetClipRectMin().y - top_left.y;
-        const float visible_bottom = draw_list->GetClipRectMax().y - top_left.y;
-        const int first_visible =
-            std::clamp(static_cast<int>(std::floor(visible_top / row_pitch)), 0, channel_count);
-        const int end_visible =
-            std::clamp(static_cast<int>(std::ceil(visible_bottom / row_pitch)), 0, channel_count);
-        const ImU32 row_colour = ImGui::GetColorU32(CARD_COLOUR);
-        const ImU32 label_colour = ImGui::GetColorU32(FAINT_TEXT_COLOUR);
-        for (int channel = first_visible; channel < end_visible; ++channel) {
-            const float row_top = top_left.y + (static_cast<float>(channel) * row_pitch);
-            draw_list->AddRectFilled(
-                ImVec2(top_left.x + label_width, row_top),
-                ImVec2(top_left.x + label_width + view_width, row_top + row_height), row_colour);
-            const std::string label = std::format("{}", channel);
-            draw_list->AddText(
-                ImVec2(top_left.x, row_top + (0.5f * (row_height - ImGui::GetFontSize()))),
-                label_colour, label.c_str());
-        }
-        if (end_visible > first_visible) {
+        const Rows rows = render_rows(slot, view_width);
+        if (rows.end_visible > rows.first_visible) {
+            const float row_pitch = signal_row_height + row_gap;
             stream.renderer->add_draw_callback(
-                draw_list, first_visible, end_visible - first_visible,
-                ImVec2(top_left.x + label_width,
-                       top_left.y + (static_cast<float>(first_visible) * row_pitch)),
+                ImGui::GetWindowDrawList(), rows.first_visible,
+                rows.end_visible - rows.first_visible,
+                ImVec2(rows.top_left.x,
+                       rows.top_left.y + (static_cast<float>(rows.first_visible) * row_pitch)),
                 row_pitch, SELECTED_COLOUR);
         }
-        ImGui::Dummy(ImVec2(label_width + view_width,
-                            (static_cast<float>(channel_count) * row_pitch) - row_gap));
+    }
+
+    // Draws a tick for each event, at the place its sample has in the traces.
+    void render_events(ShownConnection& events, float view_width) {
+        const SharedSlot& slot = slot_of(events);
+        render_heading(events, slot.channels > 0
+                                   ? std::format("events of {} channels", slot.channels)
+                                   : std::string("events"));
+        const TraceRenderer* const time_axis = time_axis_of(events.capture_index);
+        if (time_axis == nullptr) {
+            ImGui::TextUnformatted(
+                "Connect a sample stream to the same Capture to see these events in time.");
+            // Without a stream, nothing tells when an event is out of view.
+            events.event_records.clear();
+            return;
+        }
+        const Rows rows = render_rows(slot, view_width);
+        if (!time_axis->last_sample_number().has_value()) {
+            return;
+        }
+        const std::uint64_t last_sample = *time_axis->last_sample_number();
+        const std::uint64_t history_samples = time_axis->history_samples();
+        drop_events_out_of_view(events, last_sample, history_samples);
+        const float shown_width =
+            std::min(view_width, static_cast<float>(TraceRenderer::widest_view));
+        const double columns_per_sample =
+            std::floor(static_cast<double>(shown_width)) / static_cast<double>(history_samples);
+        const ImU32 tick_colour = ImGui::GetColorU32(TEXT_COLOUR);
+        ImDrawList* const draw_list = ImGui::GetWindowDrawList();
+        for (int row = rows.first_visible; row < rows.end_visible; ++row) {
+            const float row_top =
+                rows.top_left.y + (static_cast<float>(row) * (event_row_height + row_gap));
+            int last_column = -1;
+            for (std::size_t start = 0; start < events.event_records.size();
+                 start += slot.record_bytes) {
+                const std::span<const std::byte> record =
+                    std::span(events.event_records).subspan(start, slot.record_bytes);
+                const std::uint64_t sample = word_at(record, slot.sample_number_offset);
+                // An event may arrive here before its sample does: it waits for it.
+                if (sample > last_sample || last_sample - sample >= history_samples ||
+                    (slot.channels > 0 &&
+                     !has_channel(slot, record, static_cast<std::size_t>(row)))) {
+                    continue;
+                }
+                const auto column = static_cast<int>(
+                    std::floor(static_cast<double>(sample % history_samples) * columns_per_sample));
+                if (column == last_column) {
+                    continue;
+                }
+                last_column = column;
+                const float tick_left = rows.top_left.x + static_cast<float>(column);
+                draw_list->AddRectFilled(ImVec2(tick_left, row_top),
+                                         ImVec2(tick_left + tick_width, row_top + event_row_height),
+                                         tick_colour);
+            }
+        }
+    }
+
+    // Drops the events that lie before the traces' oldest sample, up to the first that doesn't.
+    void drop_events_out_of_view(ShownConnection& events, std::uint64_t last_sample,
+                                 std::uint64_t history_samples) const {
+        const SharedSlot& slot = slot_of(events);
+        std::size_t dropped_bytes = 0;
+        while (dropped_bytes < events.event_records.size()) {
+            const std::uint64_t sample = word_at(std::span<const std::byte>(events.event_records)
+                                                     .subspan(dropped_bytes, slot.record_bytes),
+                                                 slot.sample_number_offset);
+            if (sample > last_sample || last_sample - sample < history_samples) {
+                break;
+            }
+            dropped_bytes += slot.record_bytes;
+        }
+        events.event_records.erase(
+            events.event_records.begin(),
+            events.event_records.begin() + static_cast<std::ptrdiff_t>(dropped_bytes));
     }
 
     static void render_centred_note(const char* text) {

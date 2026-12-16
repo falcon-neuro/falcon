@@ -24,13 +24,18 @@
 struct SharedSlot {
     std::string name;
     bool is_sample_stream = false;
-    std::size_t channels = 0;  // of a sample stream
+    std::size_t channels = 0;  // of a sample stream, or of an event's channel mask; 0 without one
     double rate = 0;           // Hz, of a sample stream
+    std::size_t sample_number_offset = 0;  // of an event, in its record
+    std::size_t channel_mask_offset = 0;   // of an event that has a channel mask, in its record
     std::size_t record_bytes = 0;
     std::size_t count_offset = 0;
     std::size_t records_offset = 0;
     std::size_t ring_records = 0;
 };
+
+// A channel mask is u64 words, channel c at bit c % 64 of word c / 64.
+inline constexpr std::size_t CHANNELS_PER_MASK_WORD = 64;
 
 // What take_new_records() brought: the records numbered from first_number on, one after the other.
 struct NewRecords {
@@ -225,6 +230,8 @@ private:
             }
             slot.channels = *channels;
             slot.rate = *rate;
+        } else if (!read_event_fields(slot_value, slot)) {
+            return std::unexpected(std::format("has events of {} it can't read", slot.name));
         }
         const bool is_count_inside = byte_count_ >= sizeof(std::uint64_t) &&
                                      slot.count_offset >= first_free_byte &&
@@ -237,5 +244,46 @@ private:
             return std::unexpected(std::format("has the ring of {} outside the block", slot.name));
         }
         return slot;
+    }
+
+    // Finds an event's sample number and its channel mask, if it has one. False unless the sample
+    // number is there and both lie inside the record.
+    [[nodiscard]] static bool read_event_fields(const JsonValue& slot_value, SharedSlot& slot) {
+        const JsonValue* const fields = slot_value.member("fields");
+        if (fields == nullptr || fields->as_array() == nullptr) {
+            return false;
+        }
+        bool has_sample_number = false;
+        for (const JsonValue& field : *fields->as_array()) {
+            const std::string* const name = field.string_member("name");
+            const std::string* const type = field.string_member("type");
+            const JsonValue* const offset_value = field.member("offset");
+            const JsonValue* const count_value = field.member("count");
+            if (name == nullptr || type == nullptr || offset_value == nullptr ||
+                count_value == nullptr) {
+                return false;
+            }
+            const std::optional<std::size_t> offset = offset_value->as_size();
+            const std::optional<std::size_t> count = count_value->as_size();
+            if (!offset.has_value() || !count.has_value() || *offset > slot.record_bytes) {
+                return false;
+            }
+            const std::size_t words_to_record_end =
+                (slot.record_bytes - *offset) / sizeof(std::uint64_t);
+            if (*name == "header.sample_number") {
+                if (*type != "u64" || words_to_record_end < 1) {
+                    return false;
+                }
+                slot.sample_number_offset = *offset;
+                has_sample_number = true;
+            } else if (*type == "channel_mask" && slot.channels == 0) {
+                if (*count == 0 || *count > words_to_record_end * CHANNELS_PER_MASK_WORD) {
+                    return false;
+                }
+                slot.channel_mask_offset = *offset;
+                slot.channels = *count;
+            }
+        }
+        return has_sample_number;
     }
 };

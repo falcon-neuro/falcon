@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <optional>
 #include <span>
 #include "glad/gl.h"
 #include "imgui.h"
@@ -9,10 +11,19 @@
 
 // Draws the channels of one sample stream as Capture shares it, on the GPU: a compute pass puts
 // each new record's values into a history per channel, which holds the last history_samples
-// samples and is written over from its start again once full, as an oscilloscope sweeps; a second
-// pass reduces each column of pixels to its lowest and highest value, drawn as a bar.
+// samples, sample n at place n modulo history_samples, so it is written over from its start again
+// once full, as an oscilloscope sweeps; a second pass reduces each column of pixels to its lowest
+// and highest value, drawn as a bar. The place follows from the sample number alone, so streams of
+// one clock and one rate line up, as do the events that carry its numbers.
 
-// A record is its sample number, two words, then one float per channel.
+// What the history holds where no sample came. The shaders below take any value from 3.0e38 on as
+// this one.
+constexpr float NO_SAMPLE = 3.4e38f;
+
+// A record is its sample number, two words, the lower first, then one float per channel. Numbers
+// are told apart by their lower word alone, whose differences are right across its overflow. The
+// places of samples that were lost before a record are emptied, or they would keep showing what
+// the sweep before left there.
 constexpr const char* SCATTER_RECORDS_SHADER = R"glsl(
 #version 460 core
 layout(local_size_x = 64, local_size_y = 1) in;
@@ -21,15 +32,30 @@ layout(std430, binding = 1) writeonly buffer History { float history[]; };
 uniform int u_record_count;
 uniform int u_channels;
 uniform int u_history_samples;
-uniform int u_write_position;
+uniform uint u_number_before;
+uniform uint u_last_number;
+uniform int u_last_place;
+bool is_in_history(uint number) {
+    return u_last_number - number < uint(u_history_samples);
+}
+int place_of(uint number) {
+    int age = int(u_last_number - number);
+    return (u_last_place + u_history_samples - age) % u_history_samples;
+}
 void main() {
     int record_index = int(gl_GlobalInvocationID.x);
     int channel = int(gl_GlobalInvocationID.y);
     if (record_index >= u_record_count || channel >= u_channels) return;
     int words_per_record = 2 + u_channels;
-    float value = uintBitsToFloat(record_words[record_index * words_per_record + 2 + channel]);
-    int place = (u_write_position + record_index) % u_history_samples;
-    history[channel * u_history_samples + place] = value;
+    int record_start = record_index * words_per_record;
+    uint number = record_words[record_start];
+    if (!is_in_history(number)) return;
+    int channel_start = channel * u_history_samples;
+    history[channel_start + place_of(number)] = uintBitsToFloat(record_words[record_start + 2 + channel]);
+    uint number_before = record_index == 0 ? u_number_before : record_words[record_start - words_per_record];
+    for (uint lost = number - 1u; lost != number_before && is_in_history(lost); --lost) {
+        history[channel_start + place_of(lost)] = 3.4e38;
+    }
 }
 )glsl";
 
@@ -58,6 +84,7 @@ void main() {
     float highest = -3.4e38;
     for (int place = first; place < end; ++place) {
         float value = history[channel * u_history_samples + place];
+        if (value >= 3.0e38) continue;
         lowest = min(lowest, value);
         highest = max(highest, value);
     }
@@ -66,7 +93,8 @@ void main() {
     float bottom = clamp(half_row - (lowest / u_microvolts_per_half_row * half_row), 0.0, u_row_height - 1.0);
     int sweep_column = int(float(u_write_position) / samples_per_column);
     bool is_in_sweep_gap = column >= sweep_column && column < sweep_column + 4;
-    bars[channel * u_width + column] = is_in_sweep_gap ? vec2(0.0, -1.0) : vec2(floor(top), floor(bottom));
+    bool is_empty = is_in_sweep_gap || lowest > highest;
+    bars[channel * u_width + column] = is_empty ? vec2(0.0, -1.0) : vec2(floor(top), floor(bottom));
 }
 )glsl";
 
@@ -164,13 +192,19 @@ public:
     // Empties the history, which then holds this many samples of each channel.
     void set_history_samples(std::size_t history_samples) {
         history_samples_ = std::max<std::size_t>(history_samples, 1);
-        write_position_ = 0;
+        last_sample_number_.reset();
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, history_buffer_);
         glBufferData(GL_SHADER_STORAGE_BUFFER,
                      static_cast<GLsizeiptr>(channels_ * history_samples_ * sizeof(float)), nullptr,
                      GL_DYNAMIC_DRAW);
-        const float zero = 0.0f;
-        glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, &zero);
+        glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, &NO_SAMPLE);
+    }
+
+    [[nodiscard]] std::size_t history_samples() const { return history_samples_; }
+
+    // The number of the latest sample the history holds; none while it is empty.
+    [[nodiscard]] std::optional<std::uint64_t> last_sample_number() const {
+        return last_sample_number_;
     }
 
     // Records laid out as Capture shares them, one after the other.
@@ -181,7 +215,10 @@ public:
         // Only the latest that the history has room for would remain.
         const std::size_t kept_count = std::min({record_count, history_samples_, largest_upload_});
         const std::size_t skipped_count = record_count - kept_count;
-        write_position_ = (write_position_ + skipped_count) % history_samples_;
+        const std::uint64_t number_before =
+            skipped_count > 0 ? sample_number_of(records, skipped_count - 1)
+                              : last_sample_number_.value_or(sample_number_of(records, 0) - 1);
+        const std::uint64_t last_number = sample_number_of(records, record_count - 1);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, records_buffer_);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                         static_cast<GLsizeiptr>(kept_count * record_bytes()),
@@ -193,8 +230,12 @@ public:
                     static_cast<GLint>(channels_));
         glUniform1i(glGetUniformLocation(scatter_program_, "u_history_samples"),
                     static_cast<GLint>(history_samples_));
-        glUniform1i(glGetUniformLocation(scatter_program_, "u_write_position"),
-                    static_cast<GLint>(write_position_));
+        glUniform1ui(glGetUniformLocation(scatter_program_, "u_number_before"),
+                     static_cast<GLuint>(number_before));
+        glUniform1ui(glGetUniformLocation(scatter_program_, "u_last_number"),
+                     static_cast<GLuint>(last_number));
+        glUniform1i(glGetUniformLocation(scatter_program_, "u_last_place"),
+                    static_cast<GLint>(last_number % history_samples_));
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, records_buffer_);
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, history_buffer_);
         constexpr std::size_t records_per_group = 64;
@@ -202,7 +243,7 @@ public:
             static_cast<GLuint>((kept_count + records_per_group - 1) / records_per_group),
             static_cast<GLuint>(channels_), 1);
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-        write_position_ = (write_position_ + kept_count) % history_samples_;
+        last_sample_number_ = last_number;
     }
 
     // Named, so that a caller can't swap two of them.
@@ -227,8 +268,10 @@ public:
         glUniform1i(glGetUniformLocation(reduce_program_, "u_channels"),
                     static_cast<GLint>(channels_));
         glUniform1i(glGetUniformLocation(reduce_program_, "u_width"), width_);
+        const std::uint64_t next_number =
+            last_sample_number_.has_value() ? *last_sample_number_ + 1 : 0;
         glUniform1i(glGetUniformLocation(reduce_program_, "u_write_position"),
-                    static_cast<GLint>(write_position_));
+                    static_cast<GLint>(next_number % history_samples_));
         glUniform1f(glGetUniformLocation(reduce_program_, "u_microvolts_per_half_row"),
                     microvolts_per_half_row);
         glUniform1f(glGetUniformLocation(reduce_program_, "u_row_height"), row_height);
@@ -269,7 +312,7 @@ private:
     std::size_t channels_;
     std::size_t largest_upload_;
     std::size_t history_samples_ = 0;
-    std::size_t write_position_ = 0;
+    std::optional<std::uint64_t> last_sample_number_;
     int width_ = 0;
     DrawSettings draw_settings_;
     GLuint scatter_program_ = 0;
@@ -282,6 +325,14 @@ private:
 
     [[nodiscard]] std::size_t record_bytes() const {
         return sizeof(std::uint64_t) + (channels_ * sizeof(float));
+    }
+
+    [[nodiscard]] std::uint64_t sample_number_of(std::span<const std::byte> records,
+                                                 std::size_t record_index) const {
+        std::uint64_t sample_number = 0;
+        std::memcpy(&sample_number, records.subspan(record_index * record_bytes()).data(),
+                    sizeof(sample_number));
+        return sample_number;
     }
 
     static void draw_callback(const ImDrawList* /*parent_list*/, const ImDrawCmd* command) {
