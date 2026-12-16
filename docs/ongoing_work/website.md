@@ -195,7 +195,7 @@ On one development machine, with Zensical 0.1.1 and Doxygen 1.18.0. The deployme
 - The new tab for links to the API (see **Links to the API open in a new tab** under **How they are built**), written on 23 November 2026: not built and not tried in a browser. Read in Zensical's own script instead: its click handler listens on the page's body, after ours, and leaves to the browser a link that has a target.
 
 ## Open questions
-- **Pages behind the code**, found on 16 December 2026 by comparing the processors' code, options included, with their pages. What followed from every event having a sample is corrected, on `EventGenerator`'s page and five others. `capture.md` has `file_type` and the `.mat` file since the same day. Nothing of this is committed. Left, in the proposed order:
+- **Pages behind the code**, found on 16 December 2026 by comparing the processors' code, options included, with their pages. What followed from every event having a sample is corrected, on `EventGenerator`'s page and five others. `capture.md` has `file_type` and the `.mat` file since the same day. Left, in the proposed order:
   1. `signal_generator.md`: the options `first_channel`, `last_channel` and `sampling_rate` are missing.
   2. `FileStreamer` has no page and no row in the processor reference.
   3. `iir_filter.md`: that the pipeline designer imports coefficients from a file (see [iir_filter.md](processors/iir_filter.md)).
