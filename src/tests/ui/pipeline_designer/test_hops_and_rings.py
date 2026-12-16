@@ -69,9 +69,9 @@ def test_connections_of_one_output_into_one_core_share_a_ring():
     with Designer() as designer:
         generator = designer.add_processor("EventGenerator", core=0)
         logger = designer.add_processor("EventLogger", core=1)
-        recorder = designer.add_processor("Recorder", core=1)
+        capture = designer.add_processor("Capture", core=1)
         designer.connect((generator, "output"), (logger, "inputs"))
-        designer.connect((generator, "output"), (recorder, "inputs"))
+        designer.connect((generator, "output"), (capture, "inputs"))
         designer.key("Escape")
         assert rings(designer) == {ring_name(generator, "output", 1): 64}
 
@@ -80,9 +80,9 @@ def test_output_read_on_two_cores_has_a_ring_for_each():
     with Designer() as designer:
         generator = designer.add_processor("EventGenerator", core=0)
         logger = designer.add_processor("EventLogger", core=1)
-        recorder = designer.add_processor("Recorder", core=2)
+        capture = designer.add_processor("Capture", core=2)
         designer.connect((generator, "output"), (logger, "inputs"))
-        designer.connect((generator, "output"), (recorder, "inputs"))
+        designer.connect((generator, "output"), (capture, "inputs"))
         designer.key("Escape")
         assert rings(designer) == {ring_name(generator, "output", 1): 64,
                                    ring_name(generator, "output", 2): 64}

@@ -6,7 +6,6 @@
 #include "logging_test_processors.cpp"
 
 void core1() {
-    // Processors
     LifetimeReporter<> same_core_neighbour{"same_core_neighbour"};
     LifetimeReporter<{.failure = TestFailure::NonStdExceptionInProcess}> throwing_processor{
         "throwing_processor"};
@@ -18,7 +17,6 @@ void core1() {
 }
 
 void core2() {
-    // Processors
     LifetimeReporter<> other_core_processor{"other_core_processor"};
 
     while (next_pass()) {

@@ -28,7 +28,7 @@ struct DetectionPauser {
     explicit DetectionPauser(ProcessorName processor_name)
         : name(processor_name, this),
           pause_ticks_(static_cast<u64>(options.pause_milliseconds / milliseconds_per_second *
-                                        tsc_ticks_per_second)) {}
+                                        falcon::tsc_ticks_per_second)) {}
 
     ~DetectionPauser() {
         if (lockout_end_count_ == 0) {
@@ -85,6 +85,6 @@ private:
     bool is_pausing_ = false;
 
     [[nodiscard]] static double milliseconds_of(u64 ticks) {
-        return static_cast<double>(ticks) / tsc_ticks_per_second * milliseconds_per_second;
+        return static_cast<double>(ticks) / falcon::tsc_ticks_per_second * milliseconds_per_second;
     }
 };

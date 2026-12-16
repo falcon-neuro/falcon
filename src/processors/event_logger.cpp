@@ -1,7 +1,6 @@
 #pragma once
 #include <array>
 #include <chrono>
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include "../core/engine.cpp"
@@ -86,7 +85,7 @@ private:
         return true;
     }
 
-    template <std::derived_from<Event> EventType, int Capacity>
+    template <StreamEvent EventType, int Capacity>
     void count_events(std::size_t slot_index, const EventInputBuffer<EventType, Capacity>& input,
                       bool is_second_over) {
         SlotCounts& counts = counts_[slot_index];
@@ -114,24 +113,20 @@ private:
         counts.channels_this_second = 0;
     }
 
-    // Only a stream event's sample number, and fields named `channels` and `count`, are logged.
-    template <std::derived_from<Event> EventType, int Capacity>
+    // Only the sample number, and a field named `channels`, are logged.
+    template <StreamEvent EventType, int Capacity>
     void log_every_event(std::size_t slot_index,
                          const EventInputBuffer<EventType, Capacity>& input) {
         u64& received = counts_[slot_index].received;
         const char* const slot_name = SLOT_NAMES<Inputs>[slot_index].c_str();
         for (const EventType& event : input) {
             ++received;
-            if constexpr (StreamEvent<EventType> && has_channel_mask<EventType>) {
+            if constexpr (has_channel_mask<EventType>) {
                 log(name, "{}: event {}, sample {}, channels {}", slot_name, received,
                     event.header.sample_number, event.channels);
-            } else if constexpr (StreamEvent<EventType>) {
+            } else {
                 log(name, "{}: event {}, sample {}", slot_name, received,
                     event.header.sample_number);
-            } else if constexpr (requires { event.count; }) {
-                log(name, "{}: event {}, count {}", slot_name, received, event.count);
-            } else {
-                log(name, "{}: event {}", slot_name, received);
             }
         }
     }

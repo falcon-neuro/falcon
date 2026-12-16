@@ -17,12 +17,10 @@
 
 using ComparisonTestStream = StreamInfo<2, 30000.0, float>;
 
-// Connections between cores
 SampleRing<ComparisonTestStream, 4> signal_generator_output_ring_to_core5{
     "signal_generator_output_ring_to_core5"};
 
 void core4() {
-    // Processors
     SignalGenerator<ComparisonTestStream,
                     {
                         .last_channel = 1,
@@ -40,7 +38,6 @@ void core4() {
 }
 
 void core5() {
-    // Processors
     // From Falcon 1's bessel_spike_30000.filter
     IirFilter<ComparisonTestStream,
               IirFilterOptions<2>{
@@ -80,7 +77,6 @@ void core5() {
                 {.style = LoggingStyle::CountPerSecond}>
         unfiltered_logger{"unfiltered_logger"};
 
-    // Connections
     SampleBuffer<ComparisonTestStream> ap_filter_output_buffer;
     EventBuffer<Spikes<ComparisonTestStream>, 1> filtered_spike_detector_output_buffer;
     EventBuffer<Spikes<ComparisonTestStream>, 1> unfiltered_spike_detector_output_buffer;

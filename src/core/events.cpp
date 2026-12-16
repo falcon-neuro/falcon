@@ -10,28 +10,28 @@
 
 // --- Events ---
 
-// Base of every event. Empty: an event from a timer has no sample to point to.
+// Base of every event. Empty: the header is each event's own first field (see StreamEvent).
 struct Event {};
 
-// An event that comes from a sample: its first field is `SampleHeader header{};`, that sample's
-// header. A field and not a base, so that an event is one list of fields to whatever reads or
-// writes it. The default lets a push name only the event's own fields, since push() sets the
-// header.
+// What every event is: its first field is `SampleHeader header{};`, the header of the sample it
+// came from or was numbered by. A field and not a base, so that an event is one list of fields to
+// whatever reads or writes it. The default lets a push name only the event's own fields, since
+// push() sets the header.
 template <typename EventType>
 concept StreamEvent = std::derived_from<EventType, Event> && requires {
     requires std::same_as<decltype(EventType::header), SampleHeader>;
     requires offsetof(EventType, header) == 0;
 };
 
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 struct EventRingWriterEnd;
-template <std::derived_from<Event> EventType, int Capacity, int slot_count>
+template <StreamEvent EventType, int Capacity, int slot_count>
 struct EventRing;
 
 // Up to Capacity events produced on this pass, held inside the buffer. Only In, Out and event
 // rings reach inside, and it can't be copied, so a processor that holds a buffer directly instead
 // of through In or Out can't use it or push into a copy.
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 struct EventBuffer {
     EventBuffer() = default;
 
@@ -50,7 +50,7 @@ private:
     friend struct In;
     template <typename Kind>
     friend struct Out;
-    template <std::derived_from<Event> RingEventType, int RingCapacity, int slot_count>
+    template <StreamEvent RingEventType, int RingCapacity, int slot_count>
     friend struct EventRing;
 
     void feed(EventRingWriterEnd<EventType, Capacity>& ring) {

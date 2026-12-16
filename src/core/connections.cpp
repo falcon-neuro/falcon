@@ -3,7 +3,6 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <concepts>
 #include <cstddef>
 #include <stdexcept>
 #include <tuple>
@@ -102,7 +101,7 @@ struct Out<SampleBuffer<StreamInfoType>> {
     // Runs when the producer's call returns, so a sample for another core leaves right after its
     // producer, with no call in pipeline.cpp to forget or misplace.
     ~Out() {
-        if (first_ring_ == nullptr || is_failing_of_this_thread) {
+        if (first_ring_ == nullptr || falcon::is_failing_of_this_thread) {
             return;
         }
         if (is_ring_slot_) {
@@ -145,7 +144,7 @@ private:
     bool is_ring_slot_ = false;
 };
 
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 struct In<EventBuffer<EventType, Capacity>> {
     In(const EventBuffer<EventType, Capacity>& events) : buffer_(events) {}
 
@@ -162,7 +161,7 @@ private:
     const EventBuffer<EventType, Capacity>& buffer_;
 };
 
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 struct Out<EventBuffer<EventType, Capacity>> {
     // Clears the buffer right before its producer runs.
     Out(EventBuffer<EventType, Capacity>& events)
@@ -180,7 +179,7 @@ struct Out<EventBuffer<EventType, Capacity>> {
     // Runs when the producer's call returns, so events for another core leave right after their
     // producer, with no call in pipeline.cpp to forget or misplace.
     ~Out() {
-        if (first_ring_ == nullptr || buffer_.count_ == 0 || is_failing_of_this_thread) {
+        if (first_ring_ == nullptr || buffer_.count_ == 0 || falcon::is_failing_of_this_thread) {
             return;
         }
         if (is_ring_buffer_) {
@@ -197,18 +196,9 @@ struct Out<EventBuffer<EventType, Capacity>> {
     Out(const Out&) = delete;
     Out& operator=(const Out&) = delete;
 
-    // Neither push checks Capacity: a producer never pushes more than Capacity per pass.
-    // A stream event can only be pushed with its sample's header, never without one.
-    void push(const EventType& event)
-        requires(!StreamEvent<EventType>)
-    {
-        buffer_.events_[static_cast<std::size_t>(buffer_.count_++)] = event;
-    }
-
-    // The header is a parameter, so that no stream event can be pushed without one.
-    void push(const SampleHeader& header, const EventType& event)
-        requires StreamEvent<EventType>
-    {
+    // Capacity isn't checked: a producer never pushes more than Capacity per pass. The header is a
+    // parameter, so that no event can be pushed without one.
+    void push(const SampleHeader& header, const EventType& event) {
         EventType& stored = buffer_.events_[static_cast<std::size_t>(buffer_.count_++)];
         stored = event;
         stored.header = header;
@@ -261,7 +251,7 @@ struct Out<StateValue<StateType, initial_value>> {
             *plain_value_ = value_;
             return;
         }
-        if (is_failing_of_this_thread) {
+        if (falcon::is_failing_of_this_thread) {
             return;
         }
         if (!is_bitwise_equal(value_, previous_value_)) {
@@ -292,9 +282,9 @@ template <typename StreamInfoType>
 using SampleInputBuffer = In<SampleBuffer<StreamInfoType>>;
 template <typename StreamInfoType>
 using SampleOutputBuffer = Out<SampleBuffer<StreamInfoType>>;
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 using EventInputBuffer = In<EventBuffer<EventType, Capacity>>;
-template <std::derived_from<Event> EventType, int Capacity>
+template <StreamEvent EventType, int Capacity>
 using EventOutputBuffer = Out<EventBuffer<EventType, Capacity>>;
 template <StateValueType StateType, StateType default_value>
 using StateInput = In<StateValue<StateType, default_value>>;
@@ -303,7 +293,7 @@ using StateOutput = Out<StateValue<StateType, initial_value>>;
 
 // --- Ports with slots ---
 
-// What a processor calls one connection of a port with slots, e.g. in a Recorder's file. A type a
+// What a processor calls one connection of a port with slots, e.g. in Capture's file. A type a
 // template argument can hold. consteval, so a name with any other character is a compile error
 // where it is written, and no processor has to check one.
 struct SlotName {
@@ -359,7 +349,7 @@ inline constexpr auto SLOT_NAMES = SlotListParts<SlotList>::names_in_order;
 
 template <typename SlotList>
 inline constexpr bool HAS_ONLY_EVENT_SLOTS = false;
-template <SlotName... names, std::derived_from<Event>... EventTypes, int... capacities>
+template <SlotName... names, StreamEvent... EventTypes, int... capacities>
 inline constexpr bool
     HAS_ONLY_EVENT_SLOTS<Slots<Slot<names, EventBuffer<EventTypes, capacities>>...>> = true;
 

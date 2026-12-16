@@ -1,7 +1,8 @@
 // Tests the pipeline's writer and reader (src/ui/pipeline_designer/pipeline_writer.cpp and
-// pipeline_reader.cpp) without the UI: it builds graphs, writes them, reads texts, and holds each
-// result against what is expected. It prints a line for each test and exits with 1 if one failed.
-// run.py in this folder runs it.
+// pipeline_reader.cpp) and the same of a filter's coefficients file (coefficients_file.cpp)
+// without the UI: it builds graphs, writes them, reads texts, and holds each result against what is
+// expected. It prints a line for each test and exits with 1 if one failed. run.py in this folder
+// runs it.
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #include <string_view>
 #include <vector>
 #include "all_processors.cpp"
+#include "ui/pipeline_designer/coefficients_file.cpp"
 #include "ui/pipeline_designer/pipeline_graph.cpp"
 #include "ui/pipeline_designer/pipeline_reader.cpp"
 #include "ui/pipeline_designer/pipeline_writer.cpp"
@@ -233,17 +235,21 @@ inline void add_logger_of(PipelineGraph& graph, ProcessorId processor_id) {
     return text;
 }
 
-// The pipeline of src/pipelines/monotonous_event_pipeline.cpp as a graph: an EventGenerator on
-// core 1, whose events a ring carries to an EventLogger on core 2.
+// The pipeline of src/pipelines/monotonous_event_pipeline.cpp as a graph: a SignalGenerator on
+// core 1, whose stream a ring carries to an EventGenerator on core 2, whose events a ring carries
+// to an EventLogger on core 3.
 [[nodiscard]] inline PipelineGraph monotonous_event_graph() {
     PipelineGraph graph;
     graph.name = "Monotonous event";
     graph.description = "An EventGenerator's events, logged one by one.";
+    const ProcessorId signal_generator = add_named(
+        graph, {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 1});
     const ProcessorId generator = add_named(
-        graph, {.type_name = "EventGenerator", .name = "dummy_generator", .core_number = 1});
+        graph, {.type_name = "EventGenerator", .name = "dummy_generator", .core_number = 2});
     const ProcessorId logger =
-        add_named(graph, {.type_name = "EventLogger", .name = "example_logger", .core_number = 2});
+        add_named(graph, {.type_name = "EventLogger", .name = "example_logger", .core_number = 3});
     set_option(graph, generator, {.option_name = "rate", .value = "4"});
+    connect_output_to_input(graph, signal_generator, generator);
     connect_output_to_slots(graph, generator, logger, "inputs");
     return graph;
 }
@@ -252,22 +258,34 @@ inline void add_logger_of(PipelineGraph& graph, ProcessorId processor_id) {
 inline constexpr std::string_view MONOTONOUS_EVENT_CODE = R"(#include "core/engine.cpp"
 #include "processors/event_generator.cpp"
 #include "processors/event_logger.cpp"
+#include "processors/signal_generator.cpp"
 
-EventRing<ScheduledEvent, 1, 64> dummy_generator_output_ring_to_core2{"dummy_generator_output_ring_to_core2"};
+using SignalGeneratorStream = StreamInfo<32, 30000.0, float>;
+
+SampleRing<SignalGeneratorStream, 64> signal_generator_output_ring_to_core2{"signal_generator_output_ring_to_core2"};
+EventRing<ScheduledEvent, 1, 64> dummy_generator_output_ring_to_core3{"dummy_generator_output_ring_to_core3"};
 
 void core1() {
-    EventGenerator<{.rate = 4}> dummy_generator{"dummy_generator"};
+    SignalGenerator<SignalGeneratorStream, {.first_channel = 0, .last_channel = 31, .sampling_rate = 30000, .waveform = Waveform::Sine, .frequency = 10, .amplitude = 100, .phase_step_per_channel = 1, .lfp_frequency = 0, .lfp_amplitude = 0, .ripple_frequency = 180, .ripple_burst_duration_milliseconds = 80, .ripple_background_amplitude = 10, .minimum_busy_spin_microseconds = 10}> signal_generator{"signal_generator"};
 
     while (next_pass()) {
-        dummy_generator.process({.output = dummy_generator_output_ring_to_core2});
+        signal_generator.process({.output = signal_generator_output_ring_to_core2});
     }
 }
 
 void core2() {
+    EventGenerator<SignalGeneratorStream, {.rate = 4}> dummy_generator{"dummy_generator"};
+
+    while (next_pass()) {
+        dummy_generator.process({.input = signal_generator_output_ring_to_core2, .output = dummy_generator_output_ring_to_core3});
+    }
+}
+
+void core3() {
     EventLogger<Slots<Slot<"dummy_generator_output", EventBuffer<ScheduledEvent, 1>>>, {.style = LoggingStyle::EveryEvent}> example_logger{"example_logger"};
 
     while (next_pass()) {
-        example_logger.process({.inputs = {dummy_generator_output_ring_to_core2}});
+        example_logger.process({.inputs = {dummy_generator_output_ring_to_core3}});
     }
 }
 
@@ -275,31 +293,45 @@ int main(int argument_count, char** arguments) {
     return run_on_cores(argument_count, arguments, {
         {.core_number = 1, .entry_point = core1},
         {.core_number = 2, .entry_point = core2},
+        {.core_number = 3, .entry_point = core3},
     });
 }
 )";
 
 // The same pipeline as a person wrote it for an engine that takes a run's name: without a header,
-// with comments, a layout and names of its own, and an option left out.
+// with comments, a layout and names of its own, and options left out.
 inline constexpr std::string_view MONOTONOUS_EVENT_BY_HAND =
     R"(// EventGenerator emits an event 4 times a second, EventLogger logs each one.
 #include "../core/engine.cpp"
 #include "../processors/event_generator.cpp"
 #include "../processors/event_logger.cpp"
+#include "../processors/signal_generator.cpp"
+
+using Signal = StreamInfo<32, 30000.0, float>;
 
 // Connections
+SampleRing<Signal, 64> signal_to_dummy_generator{"signal_to_dummy_generator"};
 EventRing<ScheduledEvent, 1, 64> dummy_generator_to_example_logger_events{
     "dummy_generator_to_example_logger_events"};
 
 void first_core() {
-    EventGenerator<{.rate = 4}> dummy_generator{"dummy_generator"};
+    SignalGenerator<Signal, {}> signal_generator{"signal_generator"};
 
     while (next_pass()) {
-        dummy_generator.process({.output = dummy_generator_to_example_logger_events});
+        signal_generator.process({.output = signal_to_dummy_generator});
     }
 }
 
 void second_core() {
+    EventGenerator<Signal, {.rate = 4}> dummy_generator{"dummy_generator"};
+
+    while (next_pass()) {
+        dummy_generator.process({.input = signal_to_dummy_generator,
+                                 .output = dummy_generator_to_example_logger_events});
+    }
+}
+
+void third_core() {
     EventLogger<Slots<Slot<"dummy_generator_output", EventBuffer<ScheduledEvent, 1>>>>
         example_logger{"example_logger"};
 
@@ -312,7 +344,8 @@ void second_core() {
 
 int main() {
     return run_on_cores("monotonous_event", {{.core_number = 1, .entry_point = first_core},
-                                             {.core_number = 2, .entry_point = second_core}});
+                                             {.core_number = 2, .entry_point = second_core},
+                                             {.core_number = 3, .entry_point = third_core}});
 }
 )";
 
@@ -346,7 +379,7 @@ int main() {
 }
 
 // A signal and its spikes, recorded: a SignalGenerator on core 4, a SpikeDetector on core 5, and
-// on core 8, which isn't realtime, a Recorder that takes the signal as its first connection and
+// on core 8, which isn't realtime, a Capture that takes the signal as its first connection and
 // the spikes as its second.
 [[nodiscard]] inline PipelineGraph spike_recording_graph() {
     PipelineGraph graph;
@@ -354,16 +387,16 @@ int main() {
         graph, {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 4});
     const ProcessorId detector = add_named(
         graph, {.type_name = "SpikeDetector", .name = "spike_detector", .core_number = 5});
-    const ProcessorId recorder =
-        add_named(graph, {.type_name = "Recorder", .name = "recorder", .core_number = 8});
+    const ProcessorId capture =
+        add_named(graph, {.type_name = "Capture", .name = "capture", .core_number = 8});
     for (GraphCore& core : graph.cores) {
         if (core.number == 8) {
             core.is_realtime = false;
         }
     }
     connect_output_to_input(graph, generator, detector);
-    connect_output_to_slots(graph, generator, recorder, "inputs");
-    connect_output_to_slots(graph, detector, recorder, "inputs");
+    connect_output_to_slots(graph, generator, capture, "inputs");
+    connect_output_to_slots(graph, detector, capture, "inputs");
     return graph;
 }
 
@@ -601,7 +634,7 @@ inline void test_reader_takes_a_core_that_is_not_realtime(Failures& failures) {
         return;
     }
     expect_text_holds(failures, "the graph that was read", described(*read),
-                      "core 8 (not realtime): dummy_generator\n");
+                      "core 8 (not realtime): signal_generator\n");
     const WrittenText written = write_pipeline(*read);
     expect_text_holds(failures, "the text written from it", text_or_problem_of(written),
                       "{.core_number = 8, .entry_point = core8, .is_realtime = false},");
@@ -790,58 +823,58 @@ inline void test_reader_reads_a_filter_written_by_hand(Failures& failures) {
 }
 
 // A pipeline of the repository, and why the reader refuses it; an empty reason for one it reads.
-inline void test_writer_writes_a_recorder_with_its_slots(Failures& failures) {
+inline void test_writer_writes_a_capture_with_its_slots(Failures& failures) {
     const PipelineGraph graph = spike_recording_graph();
     const WrittenText written = write_pipeline(graph);
     const std::string text = text_or_problem_of(written);
     expect_text_holds(
-        failures, "the recorder's declaration", text,
-        "    Recorder<Slots<Slot<\"signal_generator_output\", "
+        failures, "the capture's declaration", text,
+        "    Capture<Slots<Slot<\"signal_generator_output\", "
         "SampleBuffer<SignalGeneratorStream>>, "
         "Slot<\"spike_detector_output\", EventBuffer<Spikes<SignalGeneratorStream>, 1>>>, "
-        "{.file_name = \"recording.bin\"}> recorder{\"recorder\"};\n");
-    expect_text_holds(failures, "the recorder's call", text,
-                      "        recorder.process({.inputs = {signal_generator_output_ring_to_core8, "
+        "{.file_name = \"recording\", .file_type = FileType::Bin}> capture{\"capture\"};\n");
+    expect_text_holds(failures, "the capture's call", text,
+                      "        capture.process({.inputs = {signal_generator_output_ring_to_core8, "
                       "spike_detector_output_ring_to_core8}});\n");
     expect_equal_texts(failures, "the graph that was read back", described_after_round_trip(graph),
                        described(graph));
     expect_text_holds(failures, "the graph's description", described(graph),
-                      "connection: spike_detector.output to recorder.inputs, slot 1\n");
+                      "connection: spike_detector.output to capture.inputs, slot 1\n");
 
     PipelineGraph with_nothing_connected;
-    add_named(with_nothing_connected, {.type_name = "Recorder", .name = "recorder"});
+    add_named(with_nothing_connected, {.type_name = "Capture", .name = "capture"});
     const WrittenText written_unconnected = write_pipeline(with_nothing_connected);
     const std::string unconnected_text = text_or_problem_of(written_unconnected);
-    expect_text_holds(
-        failures, "a recorder with nothing connected", unconnected_text,
-        "    Recorder<Slots<>, {.file_name = \"recording.bin\"}> recorder{\"recorder\"};\n");
-    expect_text_holds(failures, "its call", unconnected_text, "        recorder.process({});\n");
+    expect_text_holds(failures, "a capture with nothing connected", unconnected_text,
+                      "    Capture<Slots<>, {.file_name = \"recording\", .file_type = "
+                      "FileType::Bin}> capture{\"capture\"};\n");
+    expect_text_holds(failures, "its call", unconnected_text, "        capture.process({});\n");
     expect_equal_texts(failures, "the unconnected graph that was read back",
                        described_after_round_trip(with_nothing_connected),
                        described(with_nothing_connected));
 }
 
 inline void test_slots_keep_their_order(Failures& failures) {
-    // The recorder's first connection comes through a ring and its second from a buffer of its
+    // The capture's first connection comes through a ring and its second from a buffer of its
     // own core, which the reader connects in the other order.
     PipelineGraph graph;
     const ProcessorId generator = add_named(
         graph, {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 4});
     const ProcessorId detector = add_named(
         graph, {.type_name = "SpikeDetector", .name = "spike_detector", .core_number = 8});
-    const ProcessorId recorder =
-        add_named(graph, {.type_name = "Recorder", .name = "recorder", .core_number = 8});
+    const ProcessorId capture =
+        add_named(graph, {.type_name = "Capture", .name = "capture", .core_number = 8});
     connect_output_to_input(graph, generator, detector);
-    connect_output_to_slots(graph, generator, recorder, "inputs");
-    connect_output_to_slots(graph, detector, recorder, "inputs");
+    connect_output_to_slots(graph, generator, capture, "inputs");
+    connect_output_to_slots(graph, detector, capture, "inputs");
     const WrittenText written = write_pipeline(graph);
-    expect_text_holds(failures, "the recorder's call", text_or_problem_of(written),
-                      "recorder.process({.inputs = {signal_generator_output_ring_to_core8, "
+    expect_text_holds(failures, "the capture's call", text_or_problem_of(written),
+                      "capture.process({.inputs = {signal_generator_output_ring_to_core8, "
                       "spike_detector_output_buffer}});");
     expect_equal_texts(failures, "the graph that was read back", described_after_round_trip(graph),
                        described(graph));
     expect_text_holds(failures, "the graph's description", described(graph),
-                      "connection: signal_generator.output to recorder.inputs, slot 0\n");
+                      "connection: signal_generator.output to capture.inputs, slot 0\n");
 }
 
 inline void test_reader_keeps_a_slot_name_of_its_own(Failures& failures) {
@@ -1007,30 +1040,31 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                                                       .part = "EventGenerator<",
                                                       .with = "Oscillator<",
                                                   })),
-                      "line 8: `Oscillator` is no kind of processor");
+                      "line 20: `Oscillator` is no kind of processor");
     expect_text_holds(failures, "an option the kind doesn't have",
                       refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                                   {
                                                       .part = ".rate = 4",
                                                       .with = ".speed = 4",
                                                   })),
-                      "line 8: a EventGenerator has no option speed");
+                      "line 20: a EventGenerator has no option speed");
     expect_text_holds(failures, "a variable outside the cores' functions",
                       refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                                   {
                                                       .part = "void core1",
                                                       .with = "static int count = 0;\nvoid core1",
                                                   })),
-                      "line 7: the reader doesn't read what starts with `static`");
+                      "line 11: the reader doesn't read what starts with `static`");
     expect_text_holds(
         failures, "a type that is named once and used for several",
         refusal_of_text(replaced_in(
             MONOTONOUS_EVENT_CODE,
             {
                 .part = "void core1",
-                .with = "using QuickGenerator = EventGenerator<{.rate = 4}>;\nvoid core1",
+                .with = "using QuickGenerator = EventGenerator<SignalGeneratorStream, {.rate = "
+                        "4}>;\nvoid core1",
             })),
-        "line 7: the reader reads `using` for a stream alone");
+        "line 11: the reader reads `using` for a stream alone");
     expect_text_holds(
         failures, "a buffer that no output writes",
         refusal_of_text(replaced_in(SPIKE_DETECTOR_CODE,
@@ -1044,18 +1078,18 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
         refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                     {
                                         .part = "        example_logger.process({.inputs = "
-                                                "{dummy_generator_output_ring_to_core2}});\n",
+                                                "{dummy_generator_output_ring_to_core3}});\n",
                                         .with = "",
                                     })),
         "example_logger is declared, and the loop never calls it");
-    expect_text_holds(failures, "a stream that the file doesn't name",
-                      refusal_of_text(replaced_in(
-                          MONOTONOUS_EVENT_CODE,
-                          {
-                              .part = "EventGenerator<{.rate = 4}> dummy_generator",
-                              .with = "SignalGenerator<Stream, {.frequency = 5}> dummy_generator",
-                          })),
-                      "line 8: `Stream` names no stream of this file");
+    expect_text_holds(
+        failures, "a stream that the file doesn't name",
+        refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
+                                    {
+                                        .part = "SignalGenerator<SignalGeneratorStream, {",
+                                        .with = "SignalGenerator<Stream, {",
+                                    })),
+        "line 12: `Stream` names no stream of this file");
     expect_text_holds(
         failures, "an option whose value names a stream",
         refusal_of_text(replaced_in(SPIKE_DETECTOR_CODE,
@@ -1078,9 +1112,9 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                       refusal_of_text(replaced_in(MONOTONOUS_EVENT_CODE,
                                                   {
                                                       .part = ".entry_point = core1",
-                                                      .with = ".entry_point = core3",
+                                                      .with = ".entry_point = core4",
                                                   })),
-                      "main() names core3, which the file doesn't define");
+                      "main() names core4, which the file doesn't define");
     expect_text_holds(
         failures, "a list in braces for a port that takes one connection",
         refusal_of_text(replaced_in(SPIKE_DETECTOR_CODE,
@@ -1101,15 +1135,15 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                             .part = ".inputs = {signal_generator_output_ring_to_core8, ",
                             .with = ".inputs = {",
                         })),
-        "the type of recorder lists 2 slots for its port inputs, and its call gives that port 1 "
+        "the type of capture lists 2 slots for its port inputs, and its call gives that port 1 "
         "connections");
     PipelineGraph with_one_slot;
     const ProcessorId lone_generator =
         add_named(with_one_slot,
                   {.type_name = "SignalGenerator", .name = "signal_generator", .core_number = 4});
-    const ProcessorId lone_recorder =
-        add_named(with_one_slot, {.type_name = "Recorder", .name = "recorder", .core_number = 8});
-    connect_output_to_slots(with_one_slot, lone_generator, lone_recorder, "inputs");
+    const ProcessorId lone_capture =
+        add_named(with_one_slot, {.type_name = "Capture", .name = "capture", .core_number = 8});
+    connect_output_to_slots(with_one_slot, lone_generator, lone_capture, "inputs");
     const WrittenText written_one_slot = write_pipeline(with_one_slot);
     expect_text_holds(
         failures, "one connection without braces for a port that takes several",
@@ -1118,7 +1152,7 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                                         .part = ".inputs = {signal_generator_output_ring_to_core8}",
                                         .with = ".inputs = signal_generator_output_ring_to_core8",
                                     })),
-        "the port inputs of a Recorder takes several connections, which its call gives it in "
+        "the port inputs of a Capture takes several connections, which its call gives it in "
         "braces");
     expect_text_holds(failures, "a list of slots that isn't written as one",
                       refusal_of_text(replaced_in(recording_code,
@@ -1126,7 +1160,7 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                                                       .part = "Slot<\"spike_detector_output\", ",
                                                       .with = "Named<\"spike_detector_output\", ",
                                                   })),
-                      "the slots of recorder's port inputs must be written as "
+                      "the slots of capture's port inputs must be written as "
                       "Slots<Slot<\"name\", Kind>, ...>");
     expect_text_holds(failures, "a slot's name with a space",
                       refusal_of_text(replaced_in(recording_code,
@@ -1136,15 +1170,15 @@ inline void test_reader_refuses_what_it_can_not_read(Failures& failures) {
                                                   })),
                       "\"the spikes\" can't be a slot's name");
 
-    PipelineGraph with_two_recorders = spike_recording_graph();
-    const ProcessorId second_recorder = add_named(
-        with_two_recorders, {.type_name = "Recorder", .name = "second_recorder", .core_number = 8});
-    connect_output_to_slots(with_two_recorders, with_two_recorders.processors.front().id,
-                            second_recorder, "inputs");
-    const WrittenText written_two_recorders = write_pipeline(with_two_recorders);
+    PipelineGraph with_two_captures = spike_recording_graph();
+    const ProcessorId second_capture = add_named(
+        with_two_captures, {.type_name = "Capture", .name = "second_capture", .core_number = 8});
+    connect_output_to_slots(with_two_captures, with_two_captures.processors.front().id,
+                            second_capture, "inputs");
+    const WrittenText written_two_captures = write_pipeline(with_two_captures);
     expect_text_holds(
         failures, "one output that two slots call differently",
-        refusal_of_text(replaced_in(text_or_problem_of(written_two_recorders),
+        refusal_of_text(replaced_in(text_or_problem_of(written_two_captures),
                                     {
                                         .part = "Slot<\"signal_generator_output\", ",
                                         .with = "Slot<\"raw_signal\", ",
@@ -1278,6 +1312,324 @@ inline void test_writer_refuses_what_it_can_not_write(Failures& failures) {
                       "the pipeline holds no processor");
 }
 
+// Coefficients as a text in which two that differ in any bit differ, or why they weren't read.
+[[nodiscard]] inline std::string described(const ReadCoefficients& read) {
+    if (!read.has_value()) {
+        return read.error();
+    }
+    std::string text = std::format("sampling rate {}, gain {}\n", read->sampling_rate, read->gain);
+    for (const SectionCoefficients& section : read->sections) {
+        text += std::format("{} {} {} / {} {}\n", section.b0, section.b1, section.b2, section.a1,
+                            section.a2);
+    }
+    return text;
+}
+
+inline void test_coefficients_file_is_read(Failures& failures) {
+    constexpr std::string_view expected =
+        "sampling rate 30000, gain 0.175014382674721\n"
+        "1 2 1 / -0.4116456379943422 0.1208387236075018\n"
+        "1 -2 1 / -1.888701220483925 0.8929613419279413\n";
+    constexpr std::string_view file =
+        "##\n"
+        "# format = text\n"
+        "# type = biquad\n"
+        "# description = bessel bandpass filter (of signal with sampling frequency = 32000 Hz)\n"
+        "#\n"
+        "# sampling_rate = 30000\n"
+        "# nstages = 2\n"
+        "##\n"
+        "0.175014382674721\n"
+        "1.0 2.0 1.0 1.0 -0.4116456379943422 0.1208387236075018\n"
+        "1.0 -2.0 1.0 1.0 -1.888701220483925 0.8929613419279413\n";
+    expect_equal_texts(failures, "the file", described(read_coefficients(file)), expected);
+
+    std::string with_windows_line_ends;
+    for (const char character : file) {
+        with_windows_line_ends += character == '\n' ? "\r\n" : std::string(1, character);
+    }
+    expect_equal_texts(failures, "the file with Windows' line ends",
+                       described(read_coefficients(with_windows_line_ends)), expected);
+
+    expect_equal_texts(failures, "the same values laid out by hand",
+                       described(read_coefficients(
+                           "\n#sampling_rate=3e4\n\n  0.175014382674721  \n"
+                           "1\t2   1 1 -0.4116456379943422 0.1208387236075018\n"
+                           "# the high-pass half\n"
+                           "1 -2 1 1 -1.888701220483925 0.8929613419279413\n# nstages = 2")),
+                       expected);
+
+    expect_equal_texts(failures, "a section whose a0 isn't 1",
+                       described(read_coefficients("# sampling_rate = 24414.0625\n# nstages = 1\n"
+                                                   "3.405376527201278e-04\n2 4 -2 2 -1 0.5\n")),
+                       "sampling rate 24414.0625, gain 0.0003405376527201278\n"
+                       "1 2 -1 / -0.5 0.25\n");
+}
+
+// A text of a coefficients file, and a part of what its refusal says.
+struct RefusedCoefficients {
+    std::string_view what;
+    std::string_view text;
+    std::string_view reason;
+};
+
+inline void test_coefficients_file_is_refused(Failures& failures) {
+    const std::vector<RefusedCoefficients> refused_texts{
+        {.what = "an empty text", .text = "", .reason = "The sampling rate is missing"},
+        {
+            .what = "no sampling rate",
+            .text = "# nstages = 1\n1\n1 2 1 1 0 0\n",
+            .reason = "The sampling rate is missing",
+        },
+        {
+            .what = "no number of sections",
+            .text = "# sampling_rate = 30000\n1\n1 2 1 1 0 0\n",
+            .reason = "The number of sections is missing",
+        },
+        {
+            .what = "no gain",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1 2 1 1 0 0\n",
+            .reason = "Line 3: this first line of numbers must be the gain",
+        },
+        {
+            .what = "no numbers",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n",
+            .reason = "The gain is missing",
+        },
+        {
+            .what = "a lost last section",
+            .text = "# sampling_rate = 30000\n# nstages = 2\n1\n1 2 1 1 0 0\n",
+            .reason = "The header says nstages = 2, but the number of sections below the gain is 1",
+        },
+        {
+            .what = "a section too many",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 1 0 0\n1 2 1 1 0 0\n",
+            .reason = "The header says nstages = 1, but the number of sections below the gain is 2",
+        },
+        {
+            .what = "a section of 5 numbers",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 0 0\n",
+            .reason =
+                "Line 4: a section must have 6 numbers, b0 b1 b2 a0 a1 a2, but this line has 5",
+        },
+        {
+            .what = "a FIR filter's file",
+            .text = "# type = fir\n0\n-0.000283064\n-0.00305694\n",
+            .reason =
+                "Line 3: a section must have 6 numbers, b0 b1 b2 a0 a1 a2, but this line has 1",
+        },
+        {
+            .what = "commas between the numbers",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1, 2, 1, 1, 0, 0\n",
+            .reason = "Line 4: \"1,\" can't be read as a number",
+        },
+        {
+            .what = "a decimal comma",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n0,175\n1 2 1 1 0 0\n",
+            .reason = "Line 3: \"0,175\" can't be read as a number",
+        },
+        {
+            .what = "a number that isn't one",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 1 nan 0\n",
+            .reason = "Line 4: \"nan\" can't be read as a number",
+        },
+        {
+            .what = "an infinite number",
+            .text = "# sampling_rate = 30000\n# nstages = 1\ninf\n1 2 1 1 0 0\n",
+            .reason = "Line 3: \"inf\" can't be read as a number",
+        },
+        {
+            .what = "a number too large for a double",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1e999\n1 2 1 1 0 0\n",
+            .reason = "Line 3: \"1e999\" can't be read as a number",
+        },
+        {
+            .what = "an a0 of 0",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 0 0 0\n",
+            .reason = "Line 4: the fourth number, a0, is 0",
+        },
+        {
+            .what = "a sampling rate with its unit",
+            .text = "# sampling_rate = 30000 Hz\n# nstages = 1\n1\n1 2 1 1 0 0\n",
+            .reason = "Line 1: sampling_rate is \"30000 Hz\"",
+        },
+        {
+            .what = "a sampling rate of 0",
+            .text = "# sampling_rate = 0\n# nstages = 1\n1\n1 2 1 1 0 0\n",
+            .reason = "Line 1: sampling_rate is \"0\"",
+        },
+        {
+            .what = "two sampling rates",
+            .text = "# sampling_rate = 30000\n# sampling_rate = 32000\n# nstages = 1\n1\n",
+            .reason = "Line 2: sampling_rate is given a second time",
+        },
+        {
+            .what = "a broken number of sections",
+            .text = "# sampling_rate = 30000\n# nstages = 1.5\n1\n1 2 1 1 0 0\n",
+            .reason = "Line 2: nstages is \"1.5\"",
+        },
+        {
+            .what = "two numbers of sections",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n# nstages = 2\n1\n",
+            .reason = "Line 3: nstages is given a second time",
+        },
+    };
+    for (const RefusedCoefficients& refused : refused_texts) {
+        const ReadCoefficients read = read_coefficients(refused.text);
+        if (read.has_value()) {
+            failures.push_back(std::format("{} was read as:\n{}", refused.what, described(read)));
+            continue;
+        }
+        expect_text_holds(failures, refused.what, read.error(), refused.reason);
+    }
+}
+
+// Coefficients whose numbers are hard to write: digits to the last one, both exponents, a whole
+// number beyond an int, and a zero with a sign.
+[[nodiscard]] inline IirCoefficients coefficients_hard_to_write() {
+    return {
+        .sampling_rate = 24414.0625,
+        .gain = 3.405376527201278e-05,
+        .sections =
+            {
+                {
+                    .b0 = 1.0,
+                    .b1 = -1.9969646746572696,
+                    .b2 = 1.0000000000000007,
+                    .a1 = -1.9836738821022504,
+                    .a2 = 0.9841039031665898,
+                },
+                {
+                    .b0 = 5000000000.0,
+                    .b1 = -0.0,
+                    .b2 = 2.5e+22,
+                    .a1 = 0.1 + 0.2,
+                    .a2 = 5e-324,
+                },
+            },
+    };
+}
+
+inline void test_coefficients_are_written_as_a_file(Failures& failures) {
+    const IirCoefficients coefficients = coefficients_hard_to_write();
+    const std::string text = coefficients_text_of(coefficients);
+    expect_equal_texts(failures, "the text", text,
+                       "##\n# sampling_rate = 24414.0625\n# nstages = 2\n##\n"
+                       "3.405376527201278e-05\n"
+                       "1 -1.9969646746572696 1.0000000000000007 1 -1.9836738821022504 "
+                       "0.9841039031665898\n"
+                       "5e+09 -0 2.5e+22 1 0.30000000000000004 5e-324\n");
+    expect_equal_texts(failures, "the text that was read back", described(read_coefficients(text)),
+                       described(ReadCoefficients(coefficients)));
+    expect_equal_texts(failures, "a filter without sections",
+                       coefficients_text_of({.sampling_rate = 0, .gain = 1, .sections = {}}), "");
+}
+
+inline void test_coefficients_go_through_a_pipeline_file(Failures& failures) {
+    PipelineGraph graph;
+    const ProcessorId generator =
+        add_named(graph, {.type_name = "SignalGenerator", .name = "signal_generator"});
+    const ProcessorId filter =
+        add_named(graph, {.type_name = "IirFilter", .name = "iir_filter", .core_number = 2});
+    const ProcessorId detector = add_named(
+        graph, {.type_name = "SpikeDetector", .name = "spike_detector", .core_number = 2});
+    connect_output_to_input(graph, generator, filter);
+    connect_output_to_input(graph, filter, detector);
+    add_logger_of(graph, detector);
+    expect_equal_texts(failures, "a new filter",
+                       described(coefficients_of(processor_of(graph, filter))),
+                       "sampling rate 0, gain 1\n");
+
+    const IirCoefficients coefficients = coefficients_hard_to_write();
+    set_coefficients(processor_of(graph, filter), coefficients);
+    const std::string written = text_or_problem_of(write_pipeline(graph));
+    expect_text_holds(
+        failures, "the filter's declaration", written,
+        "IirFilter<SignalGeneratorStream, IirFilterOptions<2>{.design_rate = 24414.0625, "
+        ".gain = 3.405376527201278e-05, .sections = {{"
+        "{.b0 = 1.0, .b1 = -1.9969646746572696, .b2 = 1.0000000000000007, "
+        ".a1 = -1.9836738821022504, .a2 = 0.9841039031665898}, "
+        "{.b0 = 5e+09, .b1 = -0.0, .b2 = 2.5e+22, .a1 = 0.30000000000000004, .a2 = 5e-324}}}}>");
+    const ReadPipeline read = read_pipeline(written, ALL_PROCESSORS);
+    if (!read.has_value()) {
+        failures.push_back(std::format("what was written wasn't read: {}", read.error()));
+        return;
+    }
+    const auto filter_read =
+        std::ranges::find(read->processors, std::string_view("iir_filter"), &GraphProcessor::name);
+    if (filter_read == read->processors.end()) {
+        failures.emplace_back("the graph that was read back has no iir_filter");
+        return;
+    }
+    expect_equal_texts(failures, "the coefficients read back from the pipeline",
+                       described(coefficients_of(*filter_read)),
+                       described(ReadCoefficients(coefficients)));
+}
+
+// An option of an IirFilter as a person may have written it, and a part of what its refusal says.
+struct RefusedCoefficientOption {
+    std::string_view what;
+    OptionValue option_value;
+    std::string_view reason;
+};
+
+inline void test_coefficients_only_a_compiler_reads_are_refused(Failures& failures) {
+    const std::vector<RefusedCoefficientOption> refused_options{
+        {
+            .what = "a rate that is computed",
+            .option_value = {.option_name = "design_rate", .value = "30.0 * 1000.0"},
+            .reason = "design_rate is \"30.0 * 1000.0\"",
+        },
+        {
+            .what = "a gain with a digit separator",
+            .option_value = {.option_name = "gain", .value = "1'000.0"},
+            .reason = "gain is \"1'000.0\"",
+        },
+        {
+            .what = "sections that are no list",
+            .option_value = {.option_name = "sections", .value = "spike_sections"},
+            .reason = "sections isn't a list in braces",
+        },
+        {
+            .what = "a section without names",
+            .option_value = {.option_name = "sections", .value = "{{1.0, 2.0, 1.0, 0.0, 0.0}}"},
+            .reason = "section 1 must name b0, b1, b2, a1 and a2",
+        },
+        {
+            .what = "a second section that lacks a coefficient",
+            .option_value =
+                {
+                    .option_name = "sections",
+                    .value = "{{.b0 = 1.0, .b1 = 2.0, .b2 = 1.0, .a1 = 0.0, .a2 = 0.0}, "
+                             "{.b0 = 1.0, .b1 = 2.0, .b2 = 1.0, .a1 = 0.0}}",
+                },
+            .reason = "section 2 must name b0, b1, b2, a1 and a2",
+        },
+        {
+            .what = "a coefficient that is computed",
+            .option_value =
+                {
+                    .option_name = "sections",
+                    .value = "{{.b0 = 1.0 / 3.0, .b1 = 2.0, .b2 = 1.0, .a1 = 0.0, "
+                             ".a2 = 0.0}}",
+                },
+            .reason = "section 1 must name b0, b1, b2, a1 and a2",
+        },
+    };
+    for (const RefusedCoefficientOption& refused : refused_options) {
+        PipelineGraph graph;
+        const ProcessorId filter =
+            add_named(graph, {.type_name = "IirFilter", .name = "iir_filter"});
+        set_option(graph, filter, refused.option_value);
+        const ReadCoefficients read = coefficients_of(processor_of(graph, filter));
+        if (read.has_value()) {
+            failures.push_back(std::format("{} was read as:\n{}", refused.what, described(read)));
+            continue;
+        }
+        expect_text_holds(failures, refused.what, read.error(), refused.reason);
+    }
+}
+
 struct NamedTest {
     std::string_view name;
     void (*run)(Failures&);
@@ -1310,8 +1662,8 @@ inline void test_writer_s_lines_of_each_processor_are_its_declaration_and_its_ca
                        "signal_generator: signal_generator.process\n"
                        "spike_detector: SpikeDetector\n"
                        "spike_detector: spike_detector.process\n"
-                       "recorder: Recorder\n"
-                       "recorder: recorder.process\n");
+                       "capture: Capture\n"
+                       "capture: capture.process\n");
     if (std::ranges::count(text, '\n') != static_cast<std::ptrdiff_t>(processor_names.size())) {
         failures.push_back(std::format("the text has {} lines, and {} were told of",
                                        std::ranges::count(text, '\n'), processor_names.size()));
@@ -1377,8 +1729,8 @@ inline void test_writer_s_lines_of_each_processor_are_its_declaration_and_its_ca
             .run = test_reader_reads_a_filter_written_by_hand,
         },
         {
-            .name = "writer_writes_a_recorder_with_its_slots",
-            .run = test_writer_writes_a_recorder_with_its_slots,
+            .name = "writer_writes_a_capture_with_its_slots",
+            .run = test_writer_writes_a_capture_with_its_slots,
         },
         {
             .name = "slots_keep_their_order",
@@ -1415,6 +1767,26 @@ inline void test_writer_s_lines_of_each_processor_are_its_declaration_and_its_ca
         {
             .name = "writer_s_lines_of_each_processor_are_its_declaration_and_its_call",
             .run = test_writer_s_lines_of_each_processor_are_its_declaration_and_its_call,
+        },
+        {
+            .name = "coefficients_file_is_read",
+            .run = test_coefficients_file_is_read,
+        },
+        {
+            .name = "coefficients_file_is_refused",
+            .run = test_coefficients_file_is_refused,
+        },
+        {
+            .name = "coefficients_are_written_as_a_file",
+            .run = test_coefficients_are_written_as_a_file,
+        },
+        {
+            .name = "coefficients_go_through_a_pipeline_file",
+            .run = test_coefficients_go_through_a_pipeline_file,
+        },
+        {
+            .name = "coefficients_only_a_compiler_reads_are_refused",
+            .run = test_coefficients_only_a_compiler_reads_are_refused,
         },
     };
     std::size_t failed_count = 0;

@@ -11,12 +11,10 @@
 
 using TemplateStream = StreamInfo<4, 30000.0, float>;
 
-// Connections between cores
 SampleRing<TemplateStream, 1024> signal_generator_output_ring_to_core5{
     "signal_generator_output_ring_to_core5"};
 
 void core4() {
-    // Processors
     SignalGenerator<
         TemplateStream,
         {.last_channel = 3, .waveform = Waveform::Sine, .frequency = 3, .amplitude = 50}>
@@ -28,14 +26,12 @@ void core4() {
 }
 
 void core5() {
-    // Processors
     template_processor::Gain<TemplateStream, {.factor = 3.000001}> gain{"gain"};
     SpikeDetector<TemplateStream, {.threshold = -150}> spike_detector{"spike_detector"};
     EventLogger<Slots<Slot<"spike_detector_output", EventBuffer<Spikes<TemplateStream>, 1>>>,
                 {.style = LoggingStyle::CountPerSecond}>
         event_logger{"event_logger"};
 
-    // Connections
     SampleBuffer<TemplateStream> gain_output_buffer;
     EventBuffer<Spikes<TemplateStream>, 1> spike_detector_output_buffer;
 

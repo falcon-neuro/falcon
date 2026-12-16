@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["numpy", "matplotlib"]
+# dependencies = ["h5py", "numpy", "pyqt6", "pyqtgraph"]
 # ///
 """Checks a file that src/pipelines/spike_recording_pipeline.cpp recorded, against itself: every
 recorded spike must sit on a sample where its channel crosses the threshold in the recorded signal,
@@ -9,6 +9,8 @@ the list of the event's fields in the first line, the event's bytes, the channel
 decodes it, and the sample numbers of the two slots.
 
     uv run src/tests/spike_recording/check_spike_recording.py <the program's folder>/runs/<run>/spike_recording.bin
+
+A spike_recording.mat is checked the same way.
 
 Build the pipeline and run it for a few seconds first. The threshold and the spike rate below are
 the pipeline's: the file doesn't hold them.
@@ -51,16 +53,17 @@ def main() -> None:
 
     samples = records[sample_slot["name"]]
     spikes = records[event_slot["name"]]
-    if samples.size < 2 or spikes.size == 0:
+    if len(samples) < 2 or spikes.size == 0:
         raise SystemExit("the recording holds too few samples or no spikes")
-    sample_numbers = samples["sample_number"]
-    lost_sample_count = int(sample_numbers[-1] - sample_numbers[0]) + 1 - samples.size
-    print(f"{samples.size} samples, {lost_sample_count} lost, {spikes.size} spike events")
+    # [:], since a .mat file's samples are read only where they are asked for.
+    sample_numbers = samples["sample_number"][:]
+    lost_sample_count = int(sample_numbers[-1] - sample_numbers[0]) + 1 - len(samples)
+    print(f"{len(samples)} samples, {lost_sample_count} lost, {spikes.size} spike events")
     if lost_sample_count != 0:
         failures.append(f"{lost_sample_count} samples are missing from the recording")
 
     # A spike is a channel's first sample below the threshold after one that wasn't.
-    values = samples["values"]
+    values = samples["values"][:]
     is_crossing = (values[:-1] >= THRESHOLD) & (values[1:] < THRESHOLD)
     crossing_rows, crossing_channels = np.nonzero(is_crossing)
     crossings = set(zip(sample_numbers[crossing_rows + 1].tolist(), crossing_channels.tolist()))
@@ -71,7 +74,7 @@ def main() -> None:
     recorded_spikes = set(
         zip(spikes[plot_recording.SAMPLE_NUMBER][spike_rows].tolist(), spike_channels.tolist())
     )
-    # The recorder may have stopped between a spike's sample and the spike, at either end.
+    # Capture may have stopped between a spike's sample and the spike, at either end.
     first_judged, last_judged = int(sample_numbers[1]), int(sample_numbers[-1])
     judged_spikes = {spike for spike in recorded_spikes if first_judged <= spike[0] <= last_judged}
 

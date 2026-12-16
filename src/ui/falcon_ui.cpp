@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <print>
 #include <string>
@@ -33,8 +34,10 @@ private:
     // Null where the desktop has none: the arrow shows then.
     GLFWcursor* crosshair_cursor_ = nullptr;
     bool is_crosshair_shown_ = false;
-    MainWindow main_window_;
     MainWindowController main_window_controller_;
+    // Destroyed by shutdown() before the GL context is: the viewer frees its GPU buffers as it
+    // goes, and a GL call without a context crashes.
+    std::unique_ptr<MainWindow> main_window_;
     // The file a picture of the window is written to, from the environment variable
     // FALCON_SCREENSHOT; empty when that isn't set. With it, the program draws into a window that
     // isn't shown, writes the picture and quits, so the UI can be looked at without a screen.
@@ -73,7 +76,7 @@ private:
     }
 
     void update_window_title() {
-        std::string title = main_window_.window_title();
+        std::string title = main_window_->window_title();
         if (title == window_title_) {
             return;
         }
@@ -202,6 +205,7 @@ private:
     }
 
     void shutdown() {
+        main_window_.reset();
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplGlfw_Shutdown();
         ImGui::DestroyContext();
@@ -237,7 +241,7 @@ private:
     }
 
 public:
-    FalconUI() : main_window_(main_window_controller_) {}
+    FalconUI() : main_window_(std::make_unique<MainWindow>(main_window_controller_)) {}
 
     ~FalconUI() { shutdown(); }
 
@@ -288,7 +292,7 @@ public:
             ImGui::PushStyleColor(ImGuiCol_WindowBg, WINDOW_COLOUR);
             ImGui::Begin("Falcon", nullptr, window_flags);
 
-            main_window_.render();
+            main_window_->render();
             update_window_title();
 
             ImGui::End();

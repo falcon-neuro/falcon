@@ -14,7 +14,19 @@ struct Ripple : Event {
     SampleHeader header{};
 };
 
+/// The detector's lockout began or ended, on the sample that began or ended it.
+struct LockoutChange : Event {
+    SampleHeader header{};
+    /// Whether the detector is in its lockout from this sample on.
+    bool is_in_lockout = false;
+};
+
 struct RippleDetectorOptions {
+    /// How far the signal's power must rise above its usual level to count as a ripple, in mean
+    /// absolute deviations above its running mean. It must be above 0. A lower value detects more
+    /// ripples and earlier, a higher one fewer and later. It isn't used when the input
+    /// threshold_multiplier is connected.
+    double threshold_multiplier = 6;
     /// The time over which the detector averages the signal to learn its usual level and spread,
     /// in seconds. For the first such period after the start it only learns and detects nothing.
     /// It must last at least one sample. A longer time gives a steadier threshold, which follows
@@ -31,6 +43,7 @@ struct RippleDetectorOptions {
 /// learns as it runs.
 template <typename InputStreamInfo, RippleDetectorOptions options>
 struct RippleDetector {
+    static_assert(options.threshold_multiplier > 0, "the threshold multiplier must be above 0");
     static_assert(options.smoothing_time_seconds * InputStreamInfo::rate >= 1,
                   "the smoothing time is shorter than one sample");
     static_assert(options.lockout_milliseconds >= 0, "the lockout can't be negative");
@@ -40,10 +53,11 @@ struct RippleDetector {
         /// detector follows the signal's power, the mean over all channels of their squared
         /// values, so every channel of the stream should carry ripples.
         SampleInputBuffer<InputStreamInfo> input;
-        /// How far the signal's power must rise above its usual level to count as a ripple, in
-        /// mean absolute deviations above its running mean. A lower value detects more ripples
-        /// and earlier, a higher one fewer and later. A change takes effect on the next sample.
-        StateInput<float, 6.0F> threshold_multiplier = UNCONNECTED;
+        /// Replaces the option threshold_multiplier, so that the threshold can change during a
+        /// run: how far the signal's power must rise above its running mean to count as a ripple,
+        /// in mean absolute deviations. A change takes effect on the next sample. While nothing is
+        /// connected, the option's value is used.
+        StateInput<double, options.threshold_multiplier> threshold_multiplier = UNCONNECTED;
         /// Whether the detector is detecting. While it is off, e.g. during a stimulation's
         /// artifact, samples are neither tested nor added to the running statistics.
         StateInput<bool, true> is_detection_enabled = UNCONNECTED;
@@ -53,6 +67,10 @@ struct RippleDetector {
         /// On from the sample that crossed the threshold until the lockout has passed, off
         /// otherwise. It lasts as long as the lockout, not as long as the ripple.
         std::optional<StateOutput<bool, false>> is_in_lockout = std::nullopt;
+        // Two changes can fall on one sample: the lockout ends, and a threshold raised during it
+        // lets that same sample cross again.
+        /// One event each time is_in_lockout changes, on the sample that changed it.
+        std::optional<EventOutputBuffer<LockoutChange, 2>> is_in_lockout_event = std::nullopt;
     };
 
     explicit RippleDetector(ProcessorName processor_name) : name(processor_name, this) {}
@@ -79,25 +97,19 @@ struct RippleDetector {
             --lockout_samples_left_;
             return;
         }
-        if (connections.is_in_lockout) {
-            *connections.is_in_lockout = false;
-        }
+        set_is_in_lockout(connections, false);
         if (!connections.is_detection_enabled) {
             return;
         }
 
-        const float threshold_multiplier = connections.threshold_multiplier;
-        const double threshold =
-            static_cast<double>(threshold_multiplier) * mean_absolute_deviation_;
+        const double threshold = connections.threshold_multiplier * mean_absolute_deviation_;
         const double distance = envelope - mean_;
         const bool is_crossing = previous_distance_ <= threshold && distance > threshold;
         previous_distance_ = distance;
         if (is_crossing) {
             lockout_samples_left_ = lockout_samples;
             connections.output.push(connections.input.header, Ripple{});
-            if (connections.is_in_lockout) {
-                *connections.is_in_lockout = true;
-            }
+            set_is_in_lockout(connections, true);
         }
         add_to_statistics(envelope, smoothing_weight);
     }
@@ -118,6 +130,22 @@ private:
     // Of the last tested sample: it stands still during a lockout and while detection is disabled,
     // so the first sample after a lockout never counts as a crossing.
     double previous_distance_ = 0;
+    // Kept apart from the state output, which may be unconnected while the event output isn't.
+    bool is_in_lockout_ = false;
+
+    void set_is_in_lockout(Connections& connections, bool is_in_lockout) {
+        if (connections.is_in_lockout) {
+            *connections.is_in_lockout = is_in_lockout;
+        }
+        if (is_in_lockout == is_in_lockout_) {
+            return;
+        }
+        is_in_lockout_ = is_in_lockout;
+        if (connections.is_in_lockout_event) {
+            connections.is_in_lockout_event->push(connections.input.header,
+                                                  LockoutChange{.is_in_lockout = is_in_lockout});
+        }
+    }
 
     void burn_in(double envelope) {
         if (burn_in_samples_done_ == 0) {

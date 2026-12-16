@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -12,27 +13,35 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <future>
 #include <limits>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
 #include "../common/colours.cpp"
 #include "../common/crosshair_cursor.cpp"
+#include "../common/file_picker.cpp"
 #include "../common/fonts.cpp"
 #include "../common/icons.cpp"
 #include "../common/instrument.cpp"
 #include "../common/remembered_values.cpp"
 #include "../common/shadow.cpp"
 #include "../machine_setup/machine_setup.cpp"
+#include "../signal_viewer/live_viewer.cpp"
 #include "../ui_driver/ui_driver_targets.cpp"
 #include "all_processors.cpp"
 #include "build_problems.cpp"
+#include "coefficients_file.cpp"
+#include "core/file_headers.cpp"
 #include "core_layout.cpp"
 #include "cpu_cores.cpp"
 #include "designer_state_json.cpp"
@@ -113,14 +122,42 @@ public:
             }
             last_build_state_ = build_outcome.state;
         }
+        const GraphProcessor* const unreadable_filter = processor_with_unreadable_coefficients();
         const PipelineState pipeline_state{
             .build = build_outcome.state,
             .run = run_.state(),
-            .is_compiled_current = is_compiled_pipeline_current(),
+            .is_compiled_current = unreadable_filter == nullptr && is_compiled_pipeline_current(),
+            .unreadable_filter_name =
+                unreadable_filter == nullptr ? std::string() : unreadable_filter->name,
         };
         take_new_run_lines();
         const float row_gap = ImGui::GetStyle().ItemSpacing.y;
         const float bar_height = ImGui::GetFrameHeight() + (2.0f * bar_vertical_padding);
+
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padding, padding));
+        render_top_bar(pipeline_state, ImVec2(whole_space.x, bar_height));
+        if (is_viewer_shown_) {
+            live_viewer_.render(ImVec2(whole_space.x, whole_space.y - bar_height - row_gap),
+                                directory_, is_run_on(pipeline_state.run));
+        } else {
+            render_below_top_bar(whole_space, bar_height, build_outcome);
+        }
+        ImGui::PopStyleVar();
+        render_file_picker();
+        fill_options_from_header();
+        take_imported_files();
+        remove_requested_processor();
+        keep_pipeline_if_changed();
+        note_unsaved_coefficients();
+        remember_panel_sizes();
+        hand_state_to_ui_driver(build_outcome, pipeline_state);
+    }
+
+private:
+    // The designer itself: its panels, its cores and its bottom bar.
+    void render_below_top_bar(ImVec2 whole_space, float bar_height,
+                              const BuildOutcome& build_outcome) {
+        const float row_gap = ImGui::GetStyle().ItemSpacing.y;
         const float height_between_bars = whole_space.y - (2.0f * (bar_height + row_gap));
         // The Log panel leaves the cores' area a height worth working in, also in a low window.
         const float log_panel_frame = row_gap + panel_edge_width;
@@ -144,6 +181,7 @@ public:
             }
             last_selected_processor_ = selected_processor_;
         }
+        const float processors_panel_width = ProcessorsPanel::width();
         const RightPanel right_panel = shown_right_panel();
         const bool is_right_panel_shown = right_panel != RightPanel::None;
         // The panel keeps the cores' area a width worth working in, also in a window made narrow.
@@ -154,8 +192,6 @@ public:
         const float right_panel_width_now =
             is_right_panel_shown ? right_panel_width_ + panel_edge_width : 0.0f;
 
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padding, padding));
-        render_top_bar(pipeline_state, ImVec2(whole_space.x, bar_height));
         ImGui::PushStyleColor(ImGuiCol_ChildBg, SIDE_PANEL_COLOUR);
         // ImGui's flags are signed ints by its API
         // NOLINTNEXTLINE(bugprone-signed-bitwise)
@@ -184,7 +220,8 @@ public:
         block_rectangles_.clear();
         is_mouse_over_picked_or_fitting_port_ = false;
         processor_under_mouse_.reset();
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        // Escape in the picker is the picker's alone.
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape) && !file_picker_.is_open()) {
             leave_on_escape();
         }
         hops_ = hops_of_graph();
@@ -237,15 +274,8 @@ public:
             render_log_panel(ImVec2(whole_space.x, log_panel_height_));
         }
         render_bottom_bar(ImVec2(whole_space.x, bar_height));
-        ImGui::PopStyleVar();
-        remove_requested_processor();
-        keep_pipeline_if_changed();
-        remember_panel_sizes();
-        hand_state_to_ui_driver(build_outcome, pipeline_state);
     }
 
-private:
-    static constexpr float processors_panel_width = 300.0f;
     static constexpr float narrowest_right_panel = 240.0f;
     static constexpr float narrowest_cores_area = 300.0f;
     static constexpr float panel_edge_width = 6.0f;
@@ -339,7 +369,10 @@ private:
     struct PipelineState {
         BuildState build = BuildState::None;
         RunState run = RunState::None;
-        bool is_compiled_current = false;  // the executable was built from the graph as it stands
+        // The executable was built from the pipeline as the designer shows it.
+        bool is_compiled_current = false;
+        // The processor whose coefficients field holds a text that can't be read; empty for none.
+        std::string unreadable_filter_name;
     };
 
     // Where a block was drawn in this frame, on the screen.
@@ -413,6 +446,9 @@ private:
     // The text that is being compiled, which becomes the compiled one if that goes well.
     std::string text_being_compiled_;
     PipelineRun run_;
+    // The viewer, shown in place of the designer below the top bar while this is set.
+    bool is_viewer_shown_ = false;
+    LiveViewer live_viewer_;
     // What the pipeline's program wrote in its last run, the latest lines of it.
     std::deque<std::string> run_lines_;
     // The Log panel, at the bottom, which shows those lines. The user changes its height by
@@ -433,6 +469,48 @@ private:
     std::optional<ProcessorId> processor_to_remove_;
     // The processor whose block was clicked last, whose options the panel at the right edits.
     std::optional<ProcessorId> selected_processor_;
+    // A name's field in the options panel whose text, while it is being typed, can't be the name,
+    // and why.
+    struct RefusedTypedName {
+        std::string field;  // e.g. "3/name" for processor 3's, "3/output/output" for an output's
+        NameRefusal refusal = NameRefusal::None;
+        std::string text;
+    };
+    std::optional<RefusedTypedName> refused_typed_name_;
+    // A file picked for a coefficients field, while it is read beside the UI's thread.
+    struct FileBeingImported {
+        std::string file_name;
+        std::string field_text_before;
+        std::future<ReadFileText> file_text;
+    };
+    // The text of a processor's coefficients field as the user left it, and why it can't be read,
+    // if it can't: the processor's options then still hold the coefficients from before.
+    struct CoefficientsFieldText {
+        std::string text;
+        std::optional<std::string> refusal;
+        std::optional<FileBeingImported> file_being_imported;
+        // Why the file picked last didn't get into the field; empty if it did.
+        std::string import_failure;
+        std::size_t import_count = 0;
+    };
+    std::map<ProcessorId, CoefficientsFieldText> coefficients_field_texts_;
+    // An option of a processor, by its place in the processor's options.
+    struct OptionPlace {
+        ProcessorId processor = 0;
+        std::size_t option_index = 0;
+    };
+    FilePicker file_picker_;
+    // The option whose key opened the picker, which gets the path chosen in it.
+    std::optional<OptionPlace> option_being_picked_;
+    // The processor whose Import key opened the picker, which gets the text of the file chosen.
+    std::optional<ProcessorId> importing_processor_;
+    // The header of the file picked last, while it is read beside the UI's thread.
+    struct HeaderBeingRead {
+        OptionPlace file_option;
+        std::string file_value;  // the path, as the option holds it
+        std::future<std::vector<HeaderOption>> options;
+    };
+    std::optional<HeaderBeingRead> header_being_read_;
     // Whether, in this frame, the mouse is over the picked port or over one that fits it: the
     // ports whose row handles a click itself while a port is picked.
     bool is_mouse_over_picked_or_fitting_port_ = false;
@@ -598,6 +676,15 @@ private:
         keeping_note_.clear();
     }
 
+    // Says that a coefficients field's text isn't in the pipeline.cpp that was just kept, which has
+    // the coefficients from before.
+    void note_unsaved_coefficients() {
+        const GraphProcessor* const processor = processor_with_unreadable_coefficients();
+        if (processor != nullptr && directory_.has_value() && keeping_note_.empty()) {
+            keeping_note_ = std::format("Not saved: the coefficients of {}.", processor->name);
+        }
+    }
+
     // Writes the graph as its pipeline.cpp and starts compiling it beside this thread. A graph
     // that can't be written fails at once, with the reason.
     void start_build() {
@@ -664,6 +751,20 @@ private:
         ImGui::PopFont();
         name_last_item_for_ui_driver({"top_bar", "pipeline_name"});
         ImGui::SameLine();
+        const std::string viewer_label = std::format("{} Viewer", icon("pulse-line"));
+        const std::string designer_label = std::format("{} Designer", icon("flow-chart"));
+        // Keeps the width of its longer word, so that it never changes under the mouse.
+        const float switch_width = std::max(ImGui::CalcTextSize(viewer_label.c_str()).x,
+                                            ImGui::CalcTextSize(designer_label.c_str()).x) +
+                                   (2.0f * ImGui::GetStyle().FramePadding.x);
+        if (instrument_key(is_viewer_shown_ ? designer_label.c_str() : viewer_label.c_str(),
+                           ImVec2(switch_width, 0.0f))) {
+            is_viewer_shown_ = !is_viewer_shown_;
+        }
+        name_last_item_for_ui_driver({"top_bar", "viewer_switch"});
+        render_item_tooltip(is_viewer_shown_ ? "Back to the designer."
+                                             : "See the signals of the run that goes on.");
+        ImGui::SameLine();
         // One button starts the pipeline and stops it again: it never offers both.
         const std::string start_label = std::format("{} Run", icon("play-fill"));
         const std::string stop_label = std::format("{} Stop", icon("stop-fill"));
@@ -690,11 +791,19 @@ private:
         name_last_item_for_ui_driver({"top_bar", "state_lamp"});
         ImGui::SameLine();
         // A compilation would replace the executable under the run that uses it, and one of the
-        // graph the executable was built from would build it again for nothing.
-        ImGui::BeginDisabled(is_compiling || is_running || state.is_compiled_current);
+        // graph the executable was built from would build it again for nothing. One of a filter
+        // whose coefficients can't be read would build it with those from before.
+        const bool is_filter_unreadable = !state.unreadable_filter_name.empty();
+        const std::string correction_hint =
+            std::format("First correct the coefficients of {}.", state.unreadable_filter_name);
+        ImGui::BeginDisabled(is_compiling || is_running || state.is_compiled_current ||
+                             is_filter_unreadable);
         const bool is_compile_asked_for = instrument_key(compile_label.c_str());
         ImGui::EndDisabled();
         name_last_item_for_ui_driver({"top_bar", "compile"});
+        if (is_filter_unreadable) {
+            render_item_tooltip(correction_hint.c_str());
+        }
         ImGui::SameLine();
         // A run that is stopping can't be stopped again, and only the pipeline that was compiled
         // from the graph as it stands is run.
@@ -705,6 +814,9 @@ private:
             instrument_key(run_label.c_str(), ImVec2(run_width, 0.0f));
         ImGui::EndDisabled();
         name_last_item_for_ui_driver({"top_bar", "run"});
+        if (is_filter_unreadable && !is_running) {
+            render_item_tooltip(correction_hint.c_str());
+        }
         ImGui::PopStyleColor(3);
         ImGui::EndChild();
         ImGui::PopStyleVar();
@@ -1212,7 +1324,7 @@ private:
     }
 
     // A generator on one core, a chain on a second that fans out to an output on a third and a
-    // recorder on a fourth.
+    // Capture on a fourth.
     void add_example_pipeline(bool is_one_selected) {
         const auto add = [this](std::string_view type_name,
                                 int core_number) -> std::optional<ProcessorId> {
@@ -1230,8 +1342,8 @@ private:
         const std::optional<ProcessorId> detector = add("SpikeDetector", 1);
         const std::optional<ProcessorId> trigger = add("Trigger", 1);
         const std::optional<ProcessorId> parallel_output = add("PCIeParallelOutput", 2);
-        const std::optional<ProcessorId> recorder = add("Recorder", 3);
-        if (!generator || !detector || !trigger || !parallel_output || !recorder) {
+        const std::optional<ProcessorId> capture = add("Capture", 3);
+        if (!generator || !detector || !trigger || !parallel_output || !capture) {
             return;
         }
         graph_.connect({.processor = *generator, .port = "output"},
@@ -1241,7 +1353,7 @@ private:
         graph_.connect({.processor = *trigger, .port = "output"},
                        {.processor = *parallel_output, .port = "input"});
         graph_.connect({.processor = *trigger, .port = "output"},
-                       {.processor = *recorder, .port = "inputs"});
+                       {.processor = *capture, .port = "inputs"});
         if (is_one_selected) {
             selected_processor_ = detector;
         }
@@ -1333,7 +1445,7 @@ private:
                           "The operating system runs on the other cores ({}). It can "
                           "pause a processor there at any moment.\n\n"
                           "Everything that must be fast belongs on an isolated core. "
-                          "Slow work, like a recorder, can go on the others.",
+                          "Slow work, like recording, can go on the others.",
                           core_list_text(not_isolated));
             const std::string explanation = std::format(
                 "The operating system stays off these cores, so a processor on them "
@@ -1443,8 +1555,8 @@ private:
             render_info_icon(
                 "The operating system also runs on this core. It can pause a processor here at "
                 "any moment.\n\n"
-                "Everything that must be fast belongs on an isolated core. Slow work, like a "
-                "recorder, is fine here.");
+                "Everything that must be fast belongs on an isolated core. Slow work, like "
+                "recording, is fine here.");
         }
         render_core_sharing_line(core_number);
         ImGui::Spacing();
@@ -1604,7 +1716,7 @@ private:
 
     // Called right after a core's box, which it makes a place to drop a processor dragged from the
     // panel or by its block; ImGui marks the box while one is dragged over it. The processor goes
-    // to the given place of the core's list.
+    // to the given place of the core's list, and one from the panel gets its options shown.
     void accept_dropped_processor(const CoreListPlace& place) {
         if (!ImGui::BeginDragDropTarget()) {
             return;
@@ -1614,7 +1726,8 @@ private:
             if (std::cmp_equal(payload->DataSize, sizeof(processor_index))) {
                 std::memcpy(&processor_index, payload->Data, sizeof(processor_index));
                 if (processor_index < ALL_PROCESSORS.size()) {
-                    graph_.add_processor(ALL_PROCESSORS.at(processor_index), place);
+                    selected_processor_ =
+                        graph_.add_processor(ALL_PROCESSORS.at(processor_index), place);
                 }
             }
         }
@@ -2035,9 +2148,7 @@ private:
             selected_processor_.reset();
         }
         name_last_item_for_ui_driver({"options_panel", "close"});
-        ImGui::PushStyleColor(ImGuiCol_Text, faint_colour);
-        ImGui::TextUnformatted(processor->name.c_str());
-        ImGui::PopStyleColor();
+        render_processor_name_field(processor->id);
         render_panel_divider();
 
         if (processor->type->options.empty()) {
@@ -2045,23 +2156,213 @@ private:
             ImGui::TextUnformatted("This processor has no options.");
             ImGui::PopStyleColor();
         }
-        std::size_t option_index = 0;
-        for (const OptionDescription& option : processor->type->options) {
-            if (option_index < processor->option_values.size()) {
-                if (option_index > 0) {
-                    ImGui::Dummy(ImVec2(0.0f, gap_between_options));
-                }
-                ImGui::PushID(option.name);
-                render_option_input(option, processor->option_values.at(option_index));
-                ImGui::PopID();
-            }
-            ++option_index;
+        if (CoefficientsFieldText* const field = coefficients_field_text_of(*processor)) {
+            render_coefficients_field(*processor, *field);
+        } else {
+            render_option_inputs(*processor);
         }
         if (has_port(*processor->type, PortDirection::Output)) {
             render_output_names(*processor);
         }
         ImGui::PopStyleVar();
         pop_ui_font();
+    }
+
+    // In the options panel, an input for each option of the processor.
+    void render_option_inputs(GraphProcessor& processor) {
+        std::size_t option_index = 0;
+        for (const OptionDescription& option : processor.type->options) {
+            if (option_index < processor.option_values.size()) {
+                if (option_index > 0) {
+                    ImGui::Dummy(ImVec2(0.0f, gap_between_options));
+                }
+                ImGui::PushID(option.name);
+                std::string& value = processor.option_values.at(option_index);
+                const bool is_picker_asked = render_option_input(option, value);
+                ImGui::PopID();
+                if (const std::optional<PickedKind> kind = picked_kind_of(option);
+                    is_picker_asked && kind.has_value()) {
+                    option_being_picked_ =
+                        OptionPlace{.processor = processor.id, .option_index = option_index};
+                    file_picker_.open(*kind, option.file_kinds,
+                                      start_folders_of_picker(*kind, value));
+                }
+            }
+            ++option_index;
+        }
+    }
+
+    // --- The coefficients of an IirFilter ---
+
+    // Why a coefficients field's text can't be read, or none for one that can. An empty field
+    // isn't a mistake: it is a filter without coefficients yet.
+    [[nodiscard]] static std::optional<std::string> refusal_of_coefficients_text(
+        std::string_view text) {
+        if (without_spaces_around(text).empty()) {
+            return std::nullopt;
+        }
+        const ReadCoefficients read = read_coefficients(text);
+        return read.has_value() ? std::nullopt : std::optional<std::string>(read.error());
+    }
+
+    // What a processor's coefficients field holds, or nullptr for a processor that has no such
+    // field, or whose options hold coefficients that only a compiler can read.
+    [[nodiscard]] CoefficientsFieldText* coefficients_field_text_of(
+        const GraphProcessor& processor) {
+        if (!has_iir_coefficients(*processor.type)) {
+            return nullptr;
+        }
+        auto field = coefficients_field_texts_.find(processor.id);
+        if (field == coefficients_field_texts_.end()) {
+            const ReadCoefficients held = coefficients_of(processor);
+            if (!held.has_value()) {
+                return nullptr;
+            }
+            std::string text = coefficients_text_of(*held);
+            std::optional<std::string> refusal = refusal_of_coefficients_text(text);
+            field = coefficients_field_texts_
+                        .emplace(processor.id,
+                                 CoefficientsFieldText{
+                                     .text = std::move(text),
+                                     .refusal = std::move(refusal),
+                                     .file_being_imported = std::nullopt,
+                                     .import_failure = {},
+                                 })
+                        .first;
+        }
+        return &field->second;
+    }
+
+    // The first processor whose coefficients field holds a text that can't be read, or nullptr.
+    [[nodiscard]] const GraphProcessor* processor_with_unreadable_coefficients() const {
+        for (const auto& [processor_id, field] : coefficients_field_texts_) {
+            const GraphProcessor* const processor = graph_.find_processor(processor_id);
+            if (processor != nullptr && field.refusal.has_value()) {
+                return processor;
+            }
+        }
+        return nullptr;
+    }
+
+    // In the options panel of an IirFilter, the one field for its coefficients, which holds them
+    // as the text of a coefficients file. Each change is read at once: coefficients that can be
+    // read go into the processor's options, and a line under the field says why others can't.
+    void render_coefficients_field(GraphProcessor& processor, CoefficientsFieldText& field) {
+        render_coefficients_title(processor.id);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, input_colour);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, input_hovered_colour);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, input_active_colour);
+        // While a field has the keyboard, ImGui keeps a copy of its text and would write it over an
+        // imported one, so each import makes it another field to ImGui.
+        ImGui::PushID(std::format("{}/{}", processor.id, field.import_count).c_str());
+        const bool is_changed = render_lines_field("##coefficients", field.text);
+        ImGui::PopID();
+        name_last_item_for_ui_driver({"options_panel", "coefficients"}, field.text);
+        ImGui::PopStyleColor(3);
+        if (is_changed) {
+            field.import_failure.clear();
+            take_coefficients_text(processor, field);
+        }
+        if (field.file_being_imported.has_value()) {
+            render_panel_note(
+                std::format("Reading {}...", field.file_being_imported->file_name).c_str());
+            name_last_item_for_ui_driver({"options_panel", "coefficients_being_imported"});
+        }
+        if (!field.import_failure.empty()) {
+            render_panel_warning(field.import_failure.c_str());
+            name_last_item_for_ui_driver({"options_panel", "coefficients_not_imported"},
+                                         field.import_failure);
+        }
+        if (field.refusal.has_value()) {
+            render_panel_warning(field.refusal->c_str());
+            name_last_item_for_ui_driver({"options_panel", "coefficients_refused"}, *field.refusal);
+        }
+        render_panel_note(
+            "As in a coefficients file: the header, the gain, then a line per section.");
+    }
+
+    // The coefficients field's name, with the Import key at the right end of its line.
+    void render_coefficients_title(ProcessorId processor) {
+        const char* const import_label = "Import";
+        const float import_width =
+            ImGui::CalcTextSize(import_label).x + (2.0f * ImGui::GetStyle().FramePadding.x);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Coefficients");
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x -
+                             import_width);
+        const bool is_import_asked_for = instrument_key(import_label);
+        name_last_item_for_ui_driver({"options_panel", "import_coefficients"});
+        render_item_tooltip("Copy the coefficients from a file.");
+        if (is_import_asked_for) {
+            constexpr std::array<const char*, 1> any_file{"*"};
+            importing_processor_ = processor;
+            file_picker_.open(PickedKind::File, any_file,
+                              start_folders_of_picker(PickedKind::File, {}));
+        }
+    }
+
+    // Reads a coefficients field's text anew. Coefficients that can be read go into the processor's
+    // options.
+    static void take_coefficients_text(GraphProcessor& processor, CoefficientsFieldText& field) {
+        field.refusal = refusal_of_coefficients_text(field.text);
+        if (!field.refusal.has_value()) {
+            set_coefficients(processor, read_coefficients(field.text).value_or(IirCoefficients{}));
+        }
+    }
+
+    // Reads a file picked for a coefficients field on a thread left to end by itself, as a network
+    // drive that is gone may never answer.
+    static void start_importing(CoefficientsFieldText& field, const std::filesystem::path& file) {
+        std::packaged_task<ReadFileText()> read_file([file] { return text_of_picked_file(file); });
+        field.import_failure.clear();
+        field.file_being_imported = FileBeingImported{
+            .file_name = file.filename().string(),
+            .field_text_before = field.text,
+            .file_text = read_file.get_future(),
+        };
+        try {
+            std::thread(std::move(read_file)).detach();
+        } catch (const std::system_error& error) {
+            field.import_failure = std::format(
+                "Not imported: no thread could be started to read "
+                "the file: {}.",
+                error.what());
+            field.file_being_imported.reset();
+        }
+    }
+
+    // Puts the text of each picked file that is read by now into its coefficients field, unless
+    // the user has changed the field since the file was picked.
+    void take_imported_files() {
+        for (auto& [processor_id, field] : coefficients_field_texts_) {
+            if (!field.file_being_imported.has_value() ||
+                field.file_being_imported->file_text.wait_for(std::chrono::seconds(0)) !=
+                    std::future_status::ready) {
+                continue;
+            }
+            const std::string file_name = field.file_being_imported->file_name;
+            const bool is_field_changed =
+                field.text != field.file_being_imported->field_text_before;
+            ReadFileText file_text = field.file_being_imported->file_text.get();
+            field.file_being_imported.reset();
+            GraphProcessor* const processor = graph_.find_processor(processor_id);
+            if (processor == nullptr) {
+                continue;
+            }
+            if (!file_text.has_value()) {
+                field.import_failure =
+                    std::format("Not imported: {} {}.", file_name, file_text.error());
+            } else if (is_field_changed) {
+                field.import_failure = std::format(
+                    "Not imported: the coefficients were changed while {} was being read.",
+                    file_name);
+            } else {
+                field.text = std::move(*file_text);
+                ++field.import_count;
+                take_coefficients_text(*processor, field);
+            }
+        }
     }
 
     // A hairline across the panel between two of its parts, with room above and under it.
@@ -2091,6 +2392,13 @@ private:
         ImGui::PopTextWrapPos();
     }
 
+    // What is wrong with a part of the panel, as small as a note, wrapped at the panel's width.
+    static void render_panel_warning(const char* warning) {
+        ImGui::PushTextWrapPos(0.0f);
+        render_styled_text(warning, PANEL_NOTE_SIZE, FontStyle::Regular, warning_colour);
+        ImGui::PopTextWrapPos();
+    }
+
     // A name and a note on it: beside the name where the panel has room for both on one line,
     // under it otherwise.
     static void render_name_with_note(const char* name, const char* note) {
@@ -2110,10 +2418,101 @@ private:
         render_panel_note(note);
     }
 
+    // What the UI driver calls a reason for refusing a name.
+    [[nodiscard]] static std::string_view driver_name_of(NameRefusal refusal) {
+        switch (refusal) {
+            case NameRefusal::Empty:
+                return "empty";
+            case NameRefusal::StartsWithDigit:
+                return "starts_with_digit";
+            case NameRefusal::OtherCharacter:
+                return "other_character";
+            case NameRefusal::ReservedWord:
+                return "reserved_word";
+            case NameRefusal::Taken:
+                return "taken";
+            case NameRefusal::None:
+                break;
+        }
+        return "none";
+    }
+
+    // Called right after a name's field: remembers why the text just typed in it can't be the
+    // name, and forgets it once the text can be, or once the field isn't being edited, when
+    // ImGui shows the name again. field tells the panel's name fields apart.
+    void check_typed_name(const std::string& field, bool is_changed, NameRefusal refusal,
+                          std::string_view typed_name) {
+        if (is_changed) {
+            if (refusal == NameRefusal::None) {
+                forget_refused_typed_name(field);
+            } else {
+                refused_typed_name_ = RefusedTypedName{
+                    .field = field,
+                    .refusal = refusal,
+                    .text = std::string(typed_name),
+                };
+            }
+        }
+        if (!ImGui::IsItemActive()) {
+            forget_refused_typed_name(field);
+        }
+    }
+
+    void forget_refused_typed_name(const std::string& field) {
+        if (refused_typed_name_.has_value() && refused_typed_name_->field == field) {
+            refused_typed_name_.reset();
+        }
+    }
+
+    // Under a name's field, the line that says why the text being typed in it can't be the name.
+    // Returns what the UI driver calls that reason, or none while the field has no such line.
+    std::optional<std::string_view> render_name_refusal(const std::string& field) {
+        if (!refused_typed_name_.has_value() || refused_typed_name_->field != field) {
+            return std::nullopt;
+        }
+        const std::string text =
+            refusal_text(refused_typed_name_->refusal, refused_typed_name_->text);
+        ImGui::PushTextWrapPos(0.0f);
+        render_styled_text(text.c_str(), PANEL_NOTE_SIZE, FontStyle::Regular, warning_colour);
+        ImGui::PopTextWrapPos();
+        return driver_name_of(refused_typed_name_->refusal);
+    }
+
+    // In the head of the options panel, the processor's name, in a field that takes the
+    // characters of a name only. Each change of the text is checked: a name that can be one
+    // becomes the processor's at once, and one that can't is refused with a line under the field
+    // that says why, while it is typed.
+    void render_processor_name_field(ProcessorId processor_id) {
+        const GraphProcessor* processor = graph_.find_processor(processor_id);
+        if (processor == nullptr) {
+            return;
+        }
+        const std::string field = std::format("{}/name", processor_id);
+        ImGui::Dummy(ImVec2(0.0f, gap_under_section_title));
+        ImGui::TextUnformatted("Name");
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, input_colour);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, input_hovered_colour);
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, input_active_colour);
+        std::string typed_name = processor->name;
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        const bool is_changed =
+            render_filtered_field("##processor_name", typed_name, IDENTIFIER_CHARACTERS);
+        const NameRefusal refusal = graph_.refusal_of_processor_name(processor_id, typed_name);
+        if (is_changed) {
+            graph_.rename_processor(processor_id, typed_name);
+        }
+        check_typed_name(field, is_changed, refusal, typed_name);
+        name_last_item_for_ui_driver({"options_panel", "processor_name"});
+        ImGui::PopStyleColor(3);
+        if (const std::optional<std::string_view> reason = render_name_refusal(field)) {
+            name_last_item_for_ui_driver({"options_panel", "processor_name_refused", *reason});
+        }
+    }
+
     // In the options panel, the name of what each of the processor's outputs gives, in a field
     // that takes the characters of a name only. What is typed becomes the name as soon as it can
-    // be one; until then, e.g. while the field is empty, the name stays what it was. A name of
-    // the user's has a button that puts the output's own back.
+    // be one; until then, e.g. while the field is empty, the name stays what it was and a line
+    // under the field says why. A name of the user's has a button that puts the output's own back.
     void render_output_names(const GraphProcessor& processor) {
         render_panel_divider();
         render_panel_section_title("Outputs");
@@ -2132,14 +2531,22 @@ private:
             const OutputReference output{.processor = processor.id, .port = port.name};
             ImGui::PushID(port.name);
             ImGui::TextUnformatted(port.name);
+            const std::string field = std::format("{}/output/{}", processor.id, port.name);
             std::string typed_name = graph_.name_of_output(output);
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (render_filtered_field("##name", typed_name, IDENTIFIER_CHARACTERS) &&
-                is_identifier(typed_name)) {
+            const bool is_changed =
+                render_filtered_field("##name", typed_name, IDENTIFIER_CHARACTERS);
+            const NameRefusal refusal = refusal_of_name(typed_name);
+            if (is_changed && refusal == NameRefusal::None) {
                 graph_.rename_output(output, typed_name);
             }
+            check_typed_name(field, is_changed, refusal, typed_name);
             name_last_item_for_ui_driver({"options_panel", "output_name", port.name});
             render_panel_note("Label for this output in recordings and logs.");
+            if (const std::optional<std::string_view> reason = render_name_refusal(field)) {
+                name_last_item_for_ui_driver(
+                    {"options_panel", "output_name_refused", port.name, *reason});
+            }
             if (graph_.is_output_name_shared(output)) {
                 ImGui::PushTextWrapPos(0.0f);
                 render_styled_text(
@@ -2161,20 +2568,51 @@ private:
         ImGui::PopStyleColor(3);
     }
 
-    // A text field that edits a string of any length: ImGui asks through the callback for a
-    // larger buffer when the text outgrows the string's.
-    static void render_text_field(const char* label, std::string& text) {
-        const auto grow_buffer = [](ImGuiInputTextCallbackData* data) -> int {
-            if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-                auto* edited_text = static_cast<std::string*>(data->UserData);
-                edited_text->resize(static_cast<std::size_t>(data->BufTextLen));
-                data->Buf = edited_text->data();
-            }
-            return 0;
-        };
-        ImGui::InputText(label, text.data(), text.capacity() + 1,
-                         ImGuiInputTextFlags_CallbackResize, grow_buffer, &text);
+    // Gives ImGui a larger buffer when the text that a field edits, a std::string, outgrows it.
+    static int grow_edited_text(ImGuiInputTextCallbackData* data) {
+        if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+            auto* edited_text = static_cast<std::string*>(data->UserData);
+            edited_text->resize(static_cast<std::size_t>(data->BufTextLen));
+            data->Buf = edited_text->data();
+        }
+        return 0;
+    }
+
+    // A text field that edits a string of any length. Returns whether its text was changed.
+    static bool render_text_field(const char* label, std::string& text) {
+        const bool is_changed =
+            ImGui::InputText(label, text.data(), text.capacity() + 1,
+                             ImGuiInputTextFlags_CallbackResize, grow_edited_text, &text);
         draw_last_item_as_sunken();
+        return is_changed;
+    }
+
+    // A text field of several lines, as wide as there is room and as tall as its text. Returns
+    // whether its text was changed.
+    static bool render_lines_field(const char* label, std::string& text) {
+        // So that an empty field shows that it takes more than one line.
+        constexpr std::ptrdiff_t fewest_shown_lines = 3;
+        const std::ptrdiff_t line_count = std::ranges::count(text, '\n') + 1;
+        const float height = (static_cast<float>(std::max(line_count, fewest_shown_lines)) *
+                              ImGui::GetTextLineHeight()) +
+                             (2.0f * ImGui::GetStyle().FramePadding.y);
+        const bool is_changed = ImGui::InputTextMultiline(
+            label, text.data(), text.capacity() + 1, ImVec2(-FLT_MIN, height),
+            ImGuiInputTextFlags_CallbackResize, grow_edited_text, &text);
+        draw_last_item_as_sunken();
+        return is_changed;
+    }
+
+    // A text field for a string option, whose value pipeline.cpp holds in quotes with escapes:
+    // the field shows the plain text. A default that a processor's source writes as a constant's
+    // name is shown as written, since putting it in quotes would change what it means.
+    static void render_string_field(std::string& value) {
+        std::optional<std::string> text = text_of_string_literal(value);
+        if (!text.has_value()) {
+            render_text_field("##value", value);
+        } else if (render_text_field("##value", *text)) {
+            value = string_literal_of(*text);
+        }
     }
 
     [[nodiscard]] static bool is_decimal_option(const OptionDescription& option) {
@@ -2250,28 +2688,168 @@ private:
     }
 
     // The input for an option's value. An option whose type is a fixed list of values has a list
-    // to choose from, and an option that is a number has a box that takes a number only (see
-    // render_number_box). Every other option has a text field, and so
-    // has a number whose value isn't written as one plain number, e.g. a default that the
-    // processor's source writes as a calculation.
-    static void render_value_input(const OptionDescription& option, std::string& value) {
+    // to choose from, an option that is a number has a box that takes a number only (see
+    // render_number_box), and a path has a text field with a key that opens the picker. Every
+    // other option has a text field, and so has a number whose value isn't written as one plain
+    // number, e.g. a default that the processor's source writes as a calculation. Returns whether
+    // the picker is asked for.
+    [[nodiscard]] static bool render_value_input(const OptionDescription& option,
+                                                 std::string& value) {
         if (!option.choices.empty()) {
             render_choice_box(option, value);
-            return;
+            return false;
         }
         if (is_decimal_option(option)) {
             if (const std::optional<double> number = number_written_as<double>(value)) {
                 render_number_box(value, *number, name_of_option_box(option));
-                return;
+                return false;
             }
         }
         if (is_whole_number_option(option)) {
             if (const std::optional<int> number = number_written_as<int>(value)) {
                 render_number_box(value, *number, name_of_option_box(option));
-                return;
+                return false;
             }
         }
+        if (const std::optional<PickedKind> kind = picked_kind_of(option)) {
+            return render_path_field(option, value, *kind);
+        }
+        if (std::string_view(option.type) == "Str") {
+            render_string_field(value);
+            return false;
+        }
         render_text_field("##value", value);
+        return false;
+    }
+
+    // Whether an option is a path that the picker sets, and whether of a file or of a folder.
+    [[nodiscard]] static std::optional<PickedKind> picked_kind_of(const OptionDescription& option) {
+        if (!option.file_kinds.empty()) {
+            return PickedKind::File;
+        }
+        if (std::string_view(option.type) == "DirectoryPath") {
+            return PickedKind::Folder;
+        }
+        return std::nullopt;
+    }
+
+    // A text field for a path, with a key at its right that opens the picker. Returns whether the
+    // key was clicked.
+    [[nodiscard]] static bool render_path_field(const OptionDescription& option, std::string& value,
+                                                PickedKind kind) {
+        const char* const key_label = icon("folder-open-line");
+        const float gap = ImGui::GetStyle().ItemInnerSpacing.x;
+        const float key_width =
+            ImGui::CalcTextSize(key_label).x + (2.0f * ImGui::GetStyle().FramePadding.x);
+        const float field_width = ImGui::CalcItemWidth() - key_width - gap;
+        ImGui::BeginGroup();
+        ImGui::SetNextItemWidth(std::max(1.0f, field_width));
+        render_string_field(value);
+        ImGui::SameLine(0.0f, gap);
+        const bool is_clicked = instrument_key(key_label);
+        name_last_item_for_ui_driver({"options_panel", "pick", option.name});
+        render_item_tooltip(kind == PickedKind::File ? "Choose a file." : "Choose a folder.");
+        ImGui::EndGroup();
+        return is_clicked;
+    }
+
+    // Where the picker opens: in the folder of the path the option holds, else in the pipeline's
+    // folder, else in the home folder, whichever is first that can be read. A path that doesn't
+    // start with / starts from the pipeline's folder, as the engine takes it.
+    [[nodiscard]] std::vector<std::filesystem::path> start_folders_of_picker(
+        PickedKind kind, const std::string& value) const {
+        std::vector<std::filesystem::path> folders;
+        const std::optional<std::string> text = text_of_string_literal(value);
+        if (text.has_value() && !text->empty()) {
+            std::filesystem::path path(*text);
+            if (path.is_relative() && directory_.has_value()) {
+                path = *directory_ / path;
+            }
+            if (kind == PickedKind::Folder) {
+                folders.push_back(path);
+            }
+            folders.push_back(path.parent_path());
+        }
+        if (directory_.has_value()) {
+            folders.push_back(*directory_);
+        }
+        const char* const home = std::getenv("HOME");
+        if (home != nullptr && !std::string_view(home).empty()) {
+            folders.emplace_back(home);
+        }
+        return folders;
+    }
+
+    // Draws the picker while it is open, and gives the path chosen in it to the option that
+    // opened it, written as pipeline.cpp writes a text, or the file to the coefficients field that
+    // imports it.
+    void render_file_picker() {
+        const std::optional<std::filesystem::path> chosen = file_picker_.render();
+        if (chosen.has_value() && option_being_picked_.has_value()) {
+            GraphProcessor* processor = graph_.find_processor(option_being_picked_->processor);
+            if (processor != nullptr &&
+                option_being_picked_->option_index < processor->option_values.size()) {
+                const std::string file_value = string_literal_of(chosen->string());
+                processor->option_values.at(option_being_picked_->option_index) = file_value;
+                start_reading_header(*option_being_picked_, *chosen, file_value);
+            }
+        }
+        if (chosen.has_value() && importing_processor_.has_value()) {
+            const auto field = coefficients_field_texts_.find(*importing_processor_);
+            if (field != coefficients_field_texts_.end()) {
+                start_importing(field->second, *chosen);
+            }
+        }
+        if (!file_picker_.is_open()) {
+            option_being_picked_.reset();
+            importing_processor_.reset();
+        }
+    }
+
+    // Reads a picked file's header on a thread left to end by itself, as a network drive that is
+    // gone may never answer.
+    void start_reading_header(const OptionPlace& file_option, const std::filesystem::path& file,
+                              const std::string& file_value) {
+        std::packaged_task<std::vector<HeaderOption>()> read_header(
+            [file] { return options_from_header_of(file); });
+        header_being_read_ = HeaderBeingRead{
+            .file_option = file_option,
+            .file_value = file_value,
+            .options = read_header.get_future(),
+        };
+        try {
+            std::thread(std::move(read_header)).detach();
+        } catch (const std::system_error&) {
+            header_being_read_.reset();
+        }
+    }
+
+    // Once the picked file's header is read, sets the processor's options that it gives a value.
+    // The others stay as they are, and so do all if the processor is gone or has another file.
+    void fill_options_from_header() {
+        if (!header_being_read_.has_value() ||
+            header_being_read_->options.wait_for(std::chrono::seconds(0)) !=
+                std::future_status::ready) {
+            return;
+        }
+        const OptionPlace file_option = header_being_read_->file_option;
+        const std::string file_value = header_being_read_->file_value;
+        const std::vector<HeaderOption> header_options = header_being_read_->options.get();
+        header_being_read_.reset();
+        GraphProcessor* processor = graph_.find_processor(file_option.processor);
+        if (processor == nullptr || file_option.option_index >= processor->option_values.size() ||
+            processor->option_values.at(file_option.option_index) != file_value) {
+            return;
+        }
+        std::size_t option_index = 0;
+        for (const OptionDescription& option : processor->type->options) {
+            const auto header_option =
+                std::ranges::find(header_options, option.name, &HeaderOption::name);
+            if (header_option != header_options.end()) {
+                processor->option_values.at(option_index) = plain_number_text(header_option->value);
+            }
+            ++option_index;
+        }
     }
 
     // What a filtered field's callback needs: the text it edits and the characters it takes.
@@ -2371,8 +2949,10 @@ private:
     }
 
     // One option in the options panel: its name with its type and default, the input for its
-    // value, what the option is, and a button that puts the default back.
-    static void render_option_input(const OptionDescription& option, std::string& value) {
+    // value, what the option is, and a button that puts the default back. Returns whether the
+    // picker is asked for.
+    [[nodiscard]] static bool render_option_input(const OptionDescription& option,
+                                                  std::string& value) {
         const std::string type_and_default =
             std::format("{}, {} by default", option.type, option.default_value);
         render_name_with_note(option.name, type_and_default.c_str());
@@ -2381,7 +2961,7 @@ private:
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, input_hovered_colour);
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, input_active_colour);
         ImGui::SetNextItemWidth(-FLT_MIN);
-        render_value_input(option, value);
+        const bool is_picker_asked = render_value_input(option, value);
         name_last_item_for_ui_driver({"options_panel", "input", option.name});
         ImGui::PopStyleColor(3);
         render_panel_note(option.description);
@@ -2393,6 +2973,7 @@ private:
                 value = option.default_value;
             }
         }
+        return is_picker_asked;
     }
 
     [[nodiscard]] static bool has_port(const ProcessorDescription& type, PortDirection direction) {

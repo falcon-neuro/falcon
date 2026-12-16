@@ -1,26 +1,25 @@
 // Ripple detector pipeline: SignalGenerator -> ring -> IirFilter -> RippleDetector -> EventLogger.
 // The generator's ripple bursts, 2 per second, pass a ripple band-pass filter, and the logger
 // shows each Ripple event with its sample number. Nothing is detected during the first 10 s, the
-// detector's burn-in. The filtered signal and the Ripple events are recorded, so
-// src/tests/plot_recording.py can show where in a burst each detection falls.
+// detector's burn-in. The filtered signal, the Ripple events and the lockout's changes are
+// recorded, so src/tests/plot_recording.py can show where in a burst each detection falls.
 #include "../core/engine.cpp"
+#include "../processors/capture.cpp"
 #include "../processors/event_logger.cpp"
 #include "../processors/iir_filter.cpp"
-#include "../processors/recorder.cpp"
 #include "../processors/ripple_detector.cpp"
 #include "../processors/signal_generator.cpp"
 
 using RippleTestStream = StreamInfo<4, 30000.0, float>;
 
-// Connections between cores
 SampleRing<RippleTestStream, 64> signal_generator_output_ring_to_core5{
     "signal_generator_output_ring_to_core5"};
 // Half a second of samples, so a write that blocks for a while loses none.
 SampleRing<RippleTestStream, 16384> filtered_signal_ring_to_core8{"filtered_signal_ring_to_core8"};
 EventRing<Ripple, 1, 64> ripples_ring_to_core8{"ripples_ring_to_core8"};
+EventRing<LockoutChange, 2, 64> lockout_changes_ring_to_core8{"lockout_changes_ring_to_core8"};
 
 void core4() {
-    // Processors
     SignalGenerator<
         RippleTestStream,
         {.last_channel = 3, .waveform = Waveform::RippleBursts, .frequency = 2, .amplitude = 100}>
@@ -32,7 +31,6 @@ void core4() {
 }
 
 void core5() {
-    // Processors
     // The IirFilter test's Chebyshev II band-pass: 150 to 250 Hz at 40 dB, designed for 30 kHz.
     IirFilter<RippleTestStream,
               IirFilterOptions<4>{
@@ -76,8 +74,7 @@ void core5() {
     RippleDetector<RippleTestStream, RippleDetectorOptions{}> ripple_detector{"ripple_detector"};
     EventLogger<Slots<Slot<"ripples", EventBuffer<Ripple, 1>>>> ripple_logger{"ripple_logger"};
 
-    // Connections
-    // Each of these two is read on this core and also goes to the recorder's core.
+    // Each of these two is read on this core and also goes to Capture's core.
     SampleBuffer<RippleTestStream> filtered_signal_buffer{filtered_signal_ring_to_core8};
     EventBuffer<Ripple, 1> ripples_buffer{ripples_ring_to_core8};
 
@@ -89,31 +86,33 @@ void core5() {
         ripple_detector.process({
             .input = filtered_signal_buffer,
             .output = ripples_buffer,
+            .is_in_lockout_event = lockout_changes_ring_to_core8,
         });
         ripple_logger.process({.inputs = {ripples_buffer}});
     }
 }
 
 void core8() {
-    // Processors
-    Recorder<Slots<Slot<"filtered_signal", SampleBuffer<RippleTestStream>>,
-                   Slot<"ripples", EventBuffer<Ripple, 1>>>,
-             {.file_name = "ripple_detector.bin"}>
-        recorder{"recorder"};
+    Capture<Slots<Slot<"filtered_signal", SampleBuffer<RippleTestStream>>,
+                  Slot<"ripples", EventBuffer<Ripple, 1>>,
+                  Slot<"lockout_changes", EventBuffer<LockoutChange, 2>>>,
+            {.file_name = "ripple_detector"}>
+        capture{"capture"};
 
     while (next_pass()) {
-        recorder.process({
+        capture.process({
             .inputs =
                 {
                     filtered_signal_ring_to_core8,
                     ripples_ring_to_core8,
+                    lockout_changes_ring_to_core8,
                 },
         });
     }
 }
 
 int main(int argument_count, char** arguments) {
-    // The recorder writes to a file, so its core isn't a realtime one.
+    // Capture writes to a file, so its core isn't a realtime one.
     return run_on_cores(argument_count, arguments,
                         {
                             {.core_number = 4, .entry_point = core4},

@@ -11,12 +11,10 @@
 
 using SparseTestStream = StreamInfo<4, 30000.0, float>;
 
-// Connections between cores
 SampleRing<SparseTestStream, 64> signal_generator_output_ring_to_core5{
     "signal_generator_output_ring_to_core5"};
 
 void core4() {
-    // Processors
     SignalGenerator<
         SparseTestStream,
         {.last_channel = 3, .waveform = Waveform::Square, .frequency = 1, .amplitude = 100}>
@@ -28,7 +26,6 @@ void core4() {
 }
 
 void core5() {
-    // Processors
     // From Falcon 1's bessel_spike_30000.filter
     IirFilter<SparseTestStream,
               IirFilterOptions<2>{
@@ -59,7 +56,6 @@ void core5() {
     EventLogger<Slots<Slot<"spike_detector_output", EventBuffer<Spikes<SparseTestStream>, 1>>>>
         example_logger{"example_logger"};
 
-    // Connections
     SampleBuffer<SparseTestStream> ap_filter_output_buffer;
     EventBuffer<Spikes<SparseTestStream>, 1> spike_detector_output_buffer;
 

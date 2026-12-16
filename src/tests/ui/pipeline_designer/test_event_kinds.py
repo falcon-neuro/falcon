@@ -59,16 +59,14 @@ def test_input_takes_each_kind_it_is_listed_with():
         assert len(designer.connections()) == 2
 
 
-def test_event_of_no_sample_is_not_taken_where_a_sample_is_needed():
+def test_event_generator_events_are_taken_where_a_sample_is_needed():
     with Designer() as designer:
         generator = designer.add_processor("EventGenerator", core=0)
         benchmark = designer.add_processor("LatencyBenchmark", core=0)
         designer.click(port(generator, "output", "output"))
-
-        note = note_of(designer, port(benchmark, "input", "input"))
-        assert note.startswith(
-            "This input takes LevelCrossings, Ripple, Spikes or TriggerEvent events, and the "
-            "picked output gives ScheduledEvent events.\n\n")
+        assert note_of(designer, port(benchmark, "input", "input")) == ""
+        designer.click(port(benchmark, "input", "input"))
+        assert len(designer.connections()) == 1
 
 
 def test_port_with_slots_takes_every_kind_of_event():
@@ -76,8 +74,8 @@ def test_port_with_slots_takes_every_kind_of_event():
         generator = designer.add_processor("EventGenerator", core=0)
         ripple_detector = designer.add_processor("RippleDetector", core=0)
         spike_detector = designer.add_processor("SpikeDetector", core=0)
-        recorder = designer.add_processor("Recorder", core=0)
-        designer.connect((generator, "output"), (recorder, "inputs"))
-        designer.connect((ripple_detector, "output"), (recorder, "inputs"))
-        designer.connect((spike_detector, "output"), (recorder, "inputs"))
+        capture = designer.add_processor("Capture", core=0)
+        designer.connect((generator, "output"), (capture, "inputs"))
+        designer.connect((ripple_detector, "output"), (capture, "inputs"))
+        designer.connect((spike_detector, "output"), (capture, "inputs"))
         assert len(designer.connections()) == 3

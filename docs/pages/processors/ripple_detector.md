@@ -13,15 +13,17 @@ The detector doesn't filter. Its input normally comes from a band-pass filter, f
 | | Name | Carries |
 |-|------|---------|
 | Input | `input` | Samples, already filtered to the ripple band. |
-| Input | `threshold_multiplier` | A state value: how far the power must rise above its mean to count as a ripple, in mean absolute deviations. It is 6 when nothing is connected. A change takes effect on the next sample. |
+| Input | `threshold_multiplier` | A state value that replaces the option of the same name, so that the threshold can change during a run. The option's value is used when nothing is connected. A change takes effect on the next sample. |
 | Input | `is_detection_enabled` | A state value: whether the detector detects. It is on when nothing is connected. |
 | Output | `output` | [`Ripple`](../data_flow/events.md#ripple) events: one for each detected ripple, on the sample at which the power crossed the threshold. |
 | Output | `is_in_lockout` | A state value: on from the sample that crossed the threshold until the lockout has passed, off otherwise. It may be left unconnected. |
+| Output | `is_in_lockout_event` | [`LockoutChange`](../data_flow/events.md#lockoutchange) events: one each time `is_in_lockout` turns on or off, on the sample that turned it. It may be left unconnected. |
 
 ## Options
 
 | Option | Meaning | Default |
 |--------|---------|---------|
+| `threshold_multiplier` | How far the power must rise above its mean to count as a ripple, in mean absolute deviations. It must be above 0. | 6 |
 | `smoothing_time_seconds` | The time over which the detector averages the power to learn its mean and its deviation, in seconds. It must last at least one sample. | 10 |
 | `lockout_milliseconds` | The time the detector waits after a detection before it can detect again, in milliseconds. 0 means no wait. It can't be negative. | 30 |
 
@@ -97,7 +99,7 @@ The power is computed in 64-bit floating-point numbers, in which the square of a
 ## Choosing the values
 
 !!! tip
-    A lower `threshold_multiplier` detects more ripples and detects them earlier. A higher one detects fewer and detects them later. Since it is a state value, another processor can change it during a run.
+    A lower `threshold_multiplier` detects more ripples and detects them earlier. A higher one detects fewer and detects them later. Another processor can change it during a run through the input of the same name.
 
 A longer smoothing time gives a steadier threshold, which follows slow changes of the signal later.
 

@@ -40,7 +40,7 @@ def test_block_dragged_and_released_outside_every_core_stays_where_it_was():
         chain_and_lone_trigger(designer)
         before = designer.state()
         designer.start_drag("block/event_logger/handle")
-        designer.drag_to(designer.target("panel/Recorder").point())
+        designer.drag_to(designer.target("panel/Capture").point())
         designer.drop()
         assert designer.state() == before
 

@@ -24,14 +24,12 @@ Each connection has a name. Every line starts with the name of the connection it
 
 ## Every event
 
-The logger writes one line per event. After the connection's name comes the event's number, counted for that connection from 1 at the start of the run. What follows depends on the event:
+The logger writes one line per event. After the connection's name come the event's number, counted for that connection from 1 at the start of the run, and the number of the event's sample. If the event names channels, they follow:
 
 | The event | Example of its line |
 |-----------|---------------------|
-| Belongs to a sample and names channels, e.g. [`Spikes`](../data_flow/events.md#spikes) | `spike_detector_output: event 3, sample 12345, channels 17, 40` |
-| Belongs to a sample and names no channel, e.g. [`Ripple`](../data_flow/events.md#ripple) | `ripple_detector_output: event 3, sample 12345` |
-| Belongs to no sample and holds a count, e.g. [`ScheduledEvent`](../data_flow/events.md#scheduledevent) | `event_generator_output: event 3, count 3` |
-| Any other | `my_processor_output: event 3` |
+| Names channels, e.g. [`Spikes`](../data_flow/events.md#spikes) | `spike_detector_output: event 3, sample 12345, channels 17, 40` |
+| Names no channel, e.g. [`Ripple`](../data_flow/events.md#ripple) | `ripple_detector_output: event 3, sample 12345` |
 
 Other values of an event don't appear in the log.
 
@@ -54,4 +52,4 @@ A connection without events in a second gives a line with 0. The seconds are cou
 ## Limitations
 
 - The log takes at most one line from the logger every 100 ms. With every event logged, events that come faster than that are counted and not shown one by one.
-- The logger writes no file of its own. [`Recorder`](recorder.md) writes events to a file with all their values.
+- The logger writes no file of its own. [`Capture`](capture.md) writes events to a file with all their values.

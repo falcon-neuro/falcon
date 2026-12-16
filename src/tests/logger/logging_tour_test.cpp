@@ -18,11 +18,9 @@
 
 using TestStream = StreamInfo<16, 1000.0, float>;
 
-// Connections between cores
 SampleRing<TestStream, 4> sample_source_output_ring_to_core2{"sample_source_output_ring_to_core2"};
 
 void core1() {
-    // Processors
     LifetimeReporter<> lifetime_reporter{"lifetime_reporter"};
     RepeatedWarner<{.warnings_per_second = 1000}> first_warner{"first_warner"};
     RepeatedWarner<{.warnings_per_second = 250}> second_warner{"second_warner"};
@@ -37,7 +35,6 @@ void core1() {
 }
 
 void core2() {
-    // Processors
     ArgumentLogger argument_logger{"argument_logger"};
     SlowSampleCounter<TestStream> slow_sample_counter{"slow_sample_counter"};
 

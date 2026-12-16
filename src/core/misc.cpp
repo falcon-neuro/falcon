@@ -232,3 +232,34 @@ void warn_about_interrupt_batching(ProcessorName name) {
     if_freenameindex(network_interfaces);
     close(socket_descriptor);
 }
+
+// Whether a string option is an IPv4 address as the socket takes one: four numbers from 0 to 255
+// with dots between them, none written with a leading zero.
+[[nodiscard]] constexpr bool is_ipv4_address(const Str& text) {
+    const std::string_view address = text.c_str();
+    int finished_number_count = 0;
+    int digit_count = 0;
+    int number = 0;
+    for (const char character : address) {
+        if (character == '.') {
+            if (digit_count == 0) {
+                return false;
+            }
+            ++finished_number_count;
+            digit_count = 0;
+            number = 0;
+            continue;
+        }
+        const bool is_digit = character >= '0' && character <= '9';
+        const bool has_leading_zero = digit_count > 0 && number == 0;
+        if (!is_digit || has_leading_zero) {
+            return false;
+        }
+        number = (number * 10) + (character - '0');
+        ++digit_count;
+        if (number > 255) {
+            return false;
+        }
+    }
+    return digit_count > 0 && finished_number_count == 3;
+}

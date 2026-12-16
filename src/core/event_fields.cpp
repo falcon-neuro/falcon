@@ -191,7 +191,7 @@ template <typename EventType>
 }  // namespace event_fields_detail
 // clang-format on
 
-template <std::derived_from<Event> EventType>
+template <StreamEvent EventType>
 inline constexpr std::span<const EventField> EVENT_FIELDS =
     event_fields_detail::list_fields<EventType>();
 
@@ -199,7 +199,7 @@ inline constexpr std::span<const EventField> EVENT_FIELDS =
 
 // Clang, with which the lint and the editor read the code, has no reflection: to them every event
 // has no fields.
-template <std::derived_from<Event> EventType>
+template <StreamEvent EventType>
 inline constexpr std::span<const EventField> EVENT_FIELDS{};
 
 #endif

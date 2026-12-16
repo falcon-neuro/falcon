@@ -5,9 +5,11 @@
 #include <cstddef>
 #include <expected>
 #include <format>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include "core/own_core.cpp"
 #include "core_layout.cpp"
@@ -129,6 +131,86 @@ inline constexpr std::string_view OUTPUT_STREAM_PARAMETER_NAME = "OutputStreamIn
         without_spaces_around(parameter.substr(0, parameter.find('=')));
     return without_spaces_around(
         declaration.substr(0, declaration.size() - template_parameter_name(parameter).size()));
+}
+
+// --- Texts in quotes ---
+
+// A text as pipeline.cpp writes it in double quotes. A control character, e.g. a line break, is
+// written as three octal digits: a hexadecimal escape would take the digits after it along.
+[[nodiscard]] inline std::string string_literal_of(std::string_view text) {
+    constexpr unsigned first_printable = 0x20U;
+    constexpr unsigned delete_character = 0x7FU;
+    std::string literal = "\"";
+    for (const char character : text) {
+        const auto code = static_cast<unsigned>(static_cast<unsigned char>(character));
+        if (character == '"' || character == '\\') {
+            literal += '\\';
+            literal += character;
+        } else if (code < first_printable || code == delete_character) {
+            literal += std::format("\\{:03o}", code);
+        } else {
+            literal += character;
+        }
+    }
+    literal += '"';
+    return literal;
+}
+
+// The text that a value of pipeline.cpp holds in double quotes; none for a value that is anything
+// else, or has an escape this doesn't know.
+[[nodiscard]] inline std::optional<std::string> text_of_string_literal(std::string_view literal) {
+    constexpr std::size_t most_octal_digits = 3;
+    constexpr unsigned octal_base = 8;
+    constexpr std::array simple_escapes{
+        std::pair{'\\', '\\'}, std::pair{'"', '"'},  std::pair{'\'', '\''}, std::pair{'?', '?'},
+        std::pair{'n', '\n'},  std::pair{'t', '\t'}, std::pair{'r', '\r'},
+    };
+    const auto is_octal_digit = [](char character) { return character >= '0' && character <= '7'; };
+    literal = without_spaces_around(literal);
+    if (!literal.starts_with('"')) {
+        return std::nullopt;
+    }
+    std::string text;
+    std::size_t position = 1;
+    while (position < literal.size()) {
+        const char character = literal.at(position);
+        if (character == '"') {
+            return position + 1 == literal.size() ? std::optional<std::string>(text) : std::nullopt;
+        }
+        if (character != '\\') {
+            text += character;
+            ++position;
+            continue;
+        }
+        ++position;
+        if (position >= literal.size()) {
+            return std::nullopt;
+        }
+        const char escaped = literal.at(position);
+        if (is_octal_digit(escaped)) {
+            unsigned code = 0;
+            std::size_t digit_count = 0;
+            while (digit_count < most_octal_digits && position < literal.size() &&
+                   is_octal_digit(literal.at(position))) {
+                code = (code * octal_base) + static_cast<unsigned>(literal.at(position) - '0');
+                ++position;
+                ++digit_count;
+            }
+            if (code > std::numeric_limits<unsigned char>::max()) {
+                return std::nullopt;
+            }
+            text += static_cast<char>(code);
+            continue;
+        }
+        const auto* const simple =
+            std::ranges::find(simple_escapes, escaped, &std::pair<char, char>::first);
+        if (simple == simple_escapes.end()) {
+            return std::nullopt;
+        }
+        text += simple->second;
+        ++position;
+    }
+    return std::nullopt;
 }
 
 // --- Options that are lists ---
@@ -255,15 +337,27 @@ inline constexpr std::string_view OUTPUT_STREAM_PARAMETER_NAME = "OutputStreamIn
     return std::string_view(option.type).starts_with("std::array<");
 }
 
+// Whether a type, as the compiler prints it, is a FilePath, which names the kinds of file it
+// takes, e.g. FilePath<".ncs">.
+[[nodiscard]] inline bool is_file_path_type(std::string_view type) {
+    return type.starts_with("FilePath<");
+}
+
+[[nodiscard]] inline bool is_string_option(const OptionDescription& option) {
+    const std::string_view type = option.type;
+    return type == "Str" || type == "DirectoryPath" || is_file_path_type(type);
+}
+
 // Whether the elements of a list option are braced lists themselves, as a struct's are. They
 // aren't where an element is a number, a yes or no, or a text.
 [[nodiscard]] inline bool has_braced_elements(const OptionDescription& option) {
-    constexpr std::array<std::string_view, 5> plain_element_types{
-        "double", "float", "int", "bool", "Str",
+    constexpr std::array<std::string_view, 6> plain_element_types{
+        "double", "float", "int", "bool", "Str", "DirectoryPath",
     };
     const std::vector<std::string> list_type_arguments = type_arguments(option.type);
     return list_type_arguments.empty() ||
-           !std::ranges::contains(plain_element_types, list_type_arguments.front());
+           !(std::ranges::contains(plain_element_types, list_type_arguments.front()) ||
+             is_file_path_type(list_type_arguments.front()));
 }
 
 // The elements of a list option's value, each as written, or none for a value that isn't a list
@@ -408,10 +502,11 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
     return name + "Stream";
 }
 
-// A stream's rate as written in its type. A whole number gets ".0": the type takes a double, and
-// a template argument isn't turned from a whole number into one.
-[[nodiscard]] inline std::string rate_text_of(double rate) {
-    std::string text = std::format("{}", rate);
+// A number as pipeline.cpp writes a double, with the fewest digits that read back as the same
+// double. A whole number gets ".0": a template argument that is a double isn't taken from a whole
+// number, and -0 would lose its sign.
+[[nodiscard]] inline std::string double_literal_of(double number) {
+    std::string text = std::format("{}", number);
     if (text.find_first_of(".e") == std::string::npos) {
         text += ".0";
     }
@@ -425,7 +520,7 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
         if (const std::optional<GraphStream> stream = stream_started_by(processor)) {
             declarations += std::format("using {} = StreamInfo<{}, {}, float>;\n",
                                         stream_name_of(processor.name), stream->channel_count,
-                                        rate_text_of(stream->rate));
+                                        double_literal_of(stream->rate));
         }
     }
     return declarations;
@@ -468,18 +563,28 @@ using TemplateArguments = std::expected<std::vector<TemplateArgument>, PipelineP
     return std::format("{}<{}>{}", options_type_of(*processor.type), list_length.value_or(0), text);
 }
 
+// An optional output's type without its std::optional, e.g. "EventOutputBuffer<Ripple, 1>" for
+// "std::optional<EventOutputBuffer<Ripple, 1>>". Any other type is returned as it is.
+[[nodiscard]] inline std::string_view without_optional(std::string_view type_text) {
+    constexpr std::string_view optional_start = "std::optional<";
+    if (type_text.starts_with(optional_start) && type_text.ends_with('>')) {
+        type_text.remove_prefix(optional_start.size());
+        type_text.remove_suffix(1);
+    }
+    return type_text;
+}
+
 // The type of the buffer that an output of this type writes, e.g. "EventBuffer<ScheduledEvent, 1>"
-// for "EventOutputBuffer<ScheduledEvent, 1>".
+// for "EventOutputBuffer<ScheduledEvent, 1>" or for an optional one.
 [[nodiscard]] inline WrittenText buffer_type_of(std::string_view resolved_output_type_text) {
     constexpr std::string_view event_output_start = "EventOutputBuffer<";
     constexpr std::string_view sample_output_start = "SampleOutputBuffer<";
-    if (resolved_output_type_text.starts_with(event_output_start)) {
-        return std::format("EventBuffer<{}",
-                           resolved_output_type_text.substr(event_output_start.size()));
+    const std::string_view output_type = without_optional(resolved_output_type_text);
+    if (output_type.starts_with(event_output_start)) {
+        return std::format("EventBuffer<{}", output_type.substr(event_output_start.size()));
     }
-    if (resolved_output_type_text.starts_with(sample_output_start)) {
-        return std::format("SampleBuffer<{}",
-                           resolved_output_type_text.substr(sample_output_start.size()));
+    if (output_type.starts_with(sample_output_start)) {
+        return std::format("SampleBuffer<{}", output_type.substr(sample_output_start.size()));
     }
     return std::unexpected(PipelineProblem{
         .title = "An output has no buffer",
@@ -1179,9 +1284,16 @@ struct RingPlace {
     return std::nullopt;
 }
 
+// Why a text that isn't an identifier can't be a name, as the end of a problem's body.
+[[nodiscard]] inline std::string_view why_name_cannot_be_used(std::string_view name) {
+    return is_reserved_word(name)
+               ? "the word isn't allowed as a name"
+               : "a name holds letters, digits and _ only, and doesn't start with a digit";
+}
+
 // Why the names of the pipeline's outputs can't be written, or none if they can. A name is the
 // start of its output's buffer and rings, so it has to be one that a variable can have, and what
-// processors make of two outputs, e.g. a Recorder's file, couldn't tell two of one name apart.
+// processors make of two outputs, e.g. Capture's file, couldn't tell two of one name apart.
 [[nodiscard]] inline std::optional<PipelineProblem> refusal_of_output_names(
     const PipelineGraph& graph) {
     struct NamedOutput {
@@ -1201,10 +1313,9 @@ struct RingPlace {
             if (!is_identifier(output.name)) {
                 return PipelineProblem{
                     .title = "An output's name can't be used",
-                    .body = std::format("{} is named \"{}\", which can't be an output's name: a "
-                                        "name holds letters, digits and _ only, and doesn't start "
-                                        "with a digit",
-                                        output.place, output.name),
+                    .body = std::format("{} is named \"{}\", which can't be an output's name: {}",
+                                        output.place, output.name,
+                                        why_name_cannot_be_used(output.name)),
                     .processor_name = processor.name,
                     .core_number = std::nullopt,
                 };
@@ -1285,9 +1396,8 @@ struct RingPlace {
     if (!is_identifier(processor.name)) {
         return PipelineProblem{
             .title = "A processor's name can't be used",
-            .body = std::format("\"{}\" can't be a processor's name: a name holds letters, digits "
-                                "and _ only, and doesn't start with a digit",
-                                processor.name),
+            .body = std::format("\"{}\" can't be a processor's name: {}", processor.name,
+                                why_name_cannot_be_used(processor.name)),
             .processor_name = processor.name,
             .core_number = std::nullopt,
         };

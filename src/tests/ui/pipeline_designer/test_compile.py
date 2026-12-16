@@ -27,11 +27,15 @@ def wait_for_the_build(designer):
     raise AssertionError("the build didn't end")
 
 
-def generator_into_logger(designer, logger_core=1):
-    generator = designer.add_processor("EventGenerator", core=0)
+def generator_into_logger(designer, logger_core=2):
+    """A SignalGenerator on core 0 drives an EventGenerator on core 1, whose events an EventLogger
+    logs."""
+    signal_generator = designer.add_processor("SignalGenerator", core=0)
+    generator = designer.add_processor("EventGenerator", core=1)
     logger = designer.add_processor("EventLogger", core=logger_core)
+    designer.connect((signal_generator, "output"), (generator, "input"))
     designer.connect((generator, "output"), (logger, "inputs"))
-    return generator, logger
+    return signal_generator, generator, logger
 
 
 def test_nothing_is_compiled_at_first():
@@ -89,12 +93,12 @@ def test_compile_is_greyed_out_while_the_pipeline_is_compiled_and_unchanged():
 def test_pipeline_is_there_again_at_the_next_start():
     with tempfile.TemporaryDirectory() as home:
         with Designer(home=home) as designer:
-            generator, logger = generator_into_logger(designer)
+            signal_generator, generator, logger = generator_into_logger(designer)
             designer.click("top_bar/compile")
             assert wait_for_the_build(designer)["state"] == "succeeded"
             connections = designer.connections()
         with Designer(home=home) as designer:
-            assert set(designer.processors()) == {generator, logger}
+            assert set(designer.processors()) == {signal_generator, generator, logger}
             assert designer.connections() == connections
 
 
@@ -128,13 +132,13 @@ def test_graph_that_cannot_be_written_fails_and_its_problem_comes_up_by_itself()
 
 def test_processor_that_needs_its_own_core_keeps_a_shared_core_from_compiling():
     with Designer() as designer:
-        generator, _ = generator_into_logger(designer, logger_core=0)
+        signal_generator, _, _ = generator_into_logger(designer, logger_core=0)
         designer.click("top_bar/compile")
         state = build_state(designer)
         assert state["state"] == "failed"
         assert state["problems"] == [{
-            "title": f"{generator} needs its own core",
-            "body": f"Move {generator} to a core of its own, or the other processors of core 0 to "
+            "title": f"{signal_generator} needs its own core",
+            "body": f"Move {signal_generator} to a core of its own, or the other processors of core 0 to "
                     "other cores.",
             "place": "",
             "processor": "",
@@ -145,8 +149,8 @@ def test_processor_that_needs_its_own_core_keeps_a_shared_core_from_compiling():
 
 def test_every_processor_that_needs_its_own_core_is_refused_beside_another():
     # A designer each: the cores widen with their warnings, so a third would reach past the window.
-    for processor_type in ["EventGenerator", "SignalGenerator", "NeuralynxInput",
-                           "RippleNeuromedInput", "PCIeParallelOutput"]:
+    for processor_type in ["SignalGenerator", "NeuralynxInput", "RippleNeuromedInput",
+                           "PCIeParallelOutput"]:
         with Designer() as designer:
             # The Ripple Neuromed extension isn't on every machine that builds the UI.
             if (processor_type == "RippleNeuromedInput"
@@ -154,24 +158,27 @@ def test_every_processor_that_needs_its_own_core_is_refused_beside_another():
                 continue
             designer.add_processor(processor_type, core=0)
             assert not designer.has_target("core/0/sharing_warning")
-            designer.add_processor("Recorder", core=0)
+            designer.add_processor("Capture", core=0)
             assert designer.has_target("core/0/sharing_warning"), processor_type
 
 
 def test_processors_that_dont_need_their_own_core_share_one():
     with Designer() as designer:
+        designer.add_processor("EventGenerator", core=0)
         designer.add_processor("IirFilter", core=0)
         designer.add_processor("SpikeDetector", core=0)
         designer.add_processor("Trigger", core=0)
-        designer.add_processor("Recorder", core=0)
+        designer.close_options_panel()
+        designer.add_processor("Capture", core=0)
         assert not designer.has_target("core/0/sharing_warning")
 
 
 def test_shared_core_is_shown_before_any_compilation_and_compiles_once_left():
     with Designer() as designer:
-        _, logger = generator_into_logger(designer, logger_core=0)
+        _, _, logger = generator_into_logger(designer, logger_core=0)
         assert designer.has_target("core/0/sharing_warning")
         assert build_state(designer)["state"] == "none"
+        designer.close_options_panel()
         designer.drag_to_drop_place(f"block/{logger}/handle", core=2)
         designer.drop()
         assert not designer.has_target("core/0/sharing_warning")
@@ -230,29 +237,29 @@ def test_panel_at_the_right_is_made_wider_and_narrower_by_its_left_edge():
 
 def test_problems_and_a_processor_s_options_take_each_other_s_place():
     with Designer() as designer:
-        recorder = designer.add_processor("Recorder", core=0)
-        designer.click(f"block/{recorder}/handle")
+        capture = designer.add_processor("Capture", core=0)
+        designer.click(f"block/{capture}/handle")
         assert designer.has_target("options_panel")
 
         designer.click("bottom_bar/warning")
         assert designer.has_target("problems_panel") and not designer.has_target("options_panel")
         assert designer.state()["selected"] is None
 
-        designer.click(f"block/{recorder}/handle")
+        designer.click(f"block/{capture}/handle")
         assert designer.has_target("options_panel") and not designer.has_target("problems_panel")
         assert not build_state(designer)["is_panel_open"]
 
 
 def test_panel_goes_when_a_compilation_succeeds():
     with Designer() as designer:
-        recorder = designer.add_processor("Recorder", core=0)
+        capture = designer.add_processor("Capture", core=0)
         designer.click("top_bar/compile")
         assert wait_for_the_build(designer)["state"] == "failed"
         designer.frames(2)
         assert build_state(designer)["is_panel_open"]
 
         generator = designer.add_processor("SignalGenerator", core=1)
-        designer.connect((generator, "output"), (recorder, "inputs"))
+        designer.connect((generator, "output"), (capture, "inputs"))
         designer.click("top_bar/compile")
         assert wait_for_the_build(designer)["state"] == "succeeded"
         designer.frames(2)
@@ -261,17 +268,17 @@ def test_panel_goes_when_a_compilation_succeeds():
 
 def test_error_of_the_compiler_is_a_problem_in_the_processor_s_own_words():
     with Designer() as designer:
-        recorder = designer.add_processor("Recorder", core=0)
+        capture = designer.add_processor("Capture", core=0)
         designer.click("top_bar/compile")
         state = wait_for_the_build(designer)
         assert state["state"] == "failed"
         assert not (prototype_folder(designer) / "pipeline").exists()
         problem = next(problem for problem in state["problems"]
-                       if problem["title"] == "a recorder needs at least one connection")
-        assert problem["place"].startswith("recorder.cpp, line ")
-        # The error lies in the Recorder's own file, and is this recorder's all the same: the
+                       if problem["title"] == "Capture needs at least one connection")
+        assert problem["place"].startswith("capture.cpp, line ")
+        # The error lies in the Capture's own file, and is this capture's all the same: the
         # compiler names the line of pipeline.cpp that it is required from.
-        assert problem["processor"] == recorder
+        assert problem["processor"] == capture
 
         # The list is shown first; what the compiler wrote is one click away, and back.
         designer.frames(2)
@@ -286,13 +293,15 @@ def test_error_of_the_compiler_is_a_problem_in_the_processor_s_own_words():
 def test_error_on_a_line_of_pipeline_cpp_is_a_problem_of_that_line_s_processor():
     with Designer() as designer:
         generator = designer.add_processor("SignalGenerator", core=0)
-        recorder = designer.add_processor("Recorder", core=1)
-        designer.connect((generator, "output"), (recorder, "inputs"))
-        # A file's name typed without its quotes is no text for the compiler.
-        designer.click(f"block/{recorder}/handle")
-        designer.click("options_panel/input/file_name", across=0.25)
+        fir_filter = designer.add_processor("FirFilter", core=1)
+        capture = designer.add_processor("Capture", core=2)
+        designer.connect((generator, "output"), (fir_filter, "input"))
+        designer.connect((fir_filter, "output"), (capture, "inputs"))
+        # A name that nothing in pipeline.cpp has.
+        designer.click(f"block/{fir_filter}/handle")
+        designer.click("options_panel/input/taps", across=0.25)
         designer.key("Ctrl+A")
-        designer.type_text("recording.bin")
+        designer.type_text("{unknown_tap}")
         designer.key("Enter")
         designer.click("top_bar/compile")
         state = wait_for_the_build(designer)
@@ -300,6 +309,6 @@ def test_error_on_a_line_of_pipeline_cpp_is_a_problem_of_that_line_s_processor()
         problem = next(problem for problem in state["problems"]
                        if "was not declared in this scope" in problem["title"])
         assert problem["place"].startswith("pipeline.cpp, line ")
-        assert problem["processor"] == recorder
-        assert all(problem["processor"] in (recorder, "") for problem in state["problems"])
+        assert problem["processor"] == fir_filter
+        assert all(problem["processor"] in (fir_filter, "") for problem in state["problems"])
         assert all(problem["processor"] != generator for problem in state["problems"])

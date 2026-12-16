@@ -56,6 +56,26 @@ def test_text_that_starts_with_a_digit_leaves_the_name_as_it_was():
         assert name_of_output(designer, detector) == f"{detector}_output"
 
 
+def refusals_shown(designer):
+    """The reasons for refusing the typed name that the panel shows under the field."""
+    prefix = "options_panel/output_name_refused/output/"
+    return {target[len(prefix):] for target in designer.targets() if target.startswith(prefix)}
+
+
+def test_text_that_cannot_be_a_name_is_said_while_typed():
+    with Designer() as designer:
+        detector = designer.add_processor("SpikeDetector", core=0)
+        designer.click(f"block/{detector}/handle")
+        for text, reason in [("9lives", "starts_with_digit"), ("int", "reserved_word")]:
+            designer.click("options_panel/output_name/output")
+            designer.key("Ctrl+A")
+            designer.type_text(text)
+            assert name_of_output(designer, detector) == f"{detector}_output"
+            assert refusals_shown(designer) == {reason}
+            designer.key("Enter")
+            assert refusals_shown(designer) == set()
+
+
 def test_processor_without_an_output_has_no_name_to_change():
     with Designer() as designer:
         logger = designer.add_processor("EventLogger", core=0)

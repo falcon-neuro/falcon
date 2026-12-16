@@ -35,7 +35,7 @@ struct LifetimeReporter {
             fail(name, "failed in its constructor on purpose");
         } else {
             ticks_before_failure_ =
-                static_cast<u64>(options.seconds_before_failure * tsc_ticks_per_second);
+                static_cast<u64>(options.seconds_before_failure * falcon::tsc_ticks_per_second);
             log(name, "built");
         }
     }
@@ -96,7 +96,7 @@ struct RepeatedWarner {
 
     explicit RepeatedWarner(ProcessorName processor_name)
         : name(processor_name, this),
-          ticks_per_warning_(tsc_ticks_per_second / options.warnings_per_second) {}
+          ticks_per_warning_(falcon::tsc_ticks_per_second / options.warnings_per_second) {}
 
     RegisteredName name;
 
@@ -212,7 +212,7 @@ struct SampleSource {
 
     explicit SampleSource(ProcessorName processor_name)
         : name(processor_name, this),
-          ticks_per_sample_(tsc_ticks_per_second / OutputStreamInfo::rate) {}
+          ticks_per_sample_(falcon::tsc_ticks_per_second / OutputStreamInfo::rate) {}
 
     ~SampleSource() { log(name, "output {} samples", output_count_); }
 
@@ -280,8 +280,9 @@ struct SlowSampleCounter {
 
     explicit SlowSampleCounter(ProcessorName processor_name)
         : name(processor_name, this),
-          busy_ticks_per_sample_(static_cast<u64>(
-              options.milliseconds_per_sample / milliseconds_per_second * tsc_ticks_per_second)) {}
+          busy_ticks_per_sample_(
+              static_cast<u64>(options.milliseconds_per_sample / milliseconds_per_second *
+                               falcon::tsc_ticks_per_second)) {}
 
     ~SlowSampleCounter() {
         log(name, "received {} samples; the last one's header counts {} lost before it",

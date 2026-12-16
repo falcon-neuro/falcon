@@ -6,7 +6,6 @@
 #include "logging_test_processors.cpp"
 
 void core1() {
-    // Processors
     LifetimeReporter<> first_processor{"same_name"};
     LifetimeReporter<> second_processor{"same_name"};
 
@@ -17,7 +16,6 @@ void core1() {
 }
 
 void core2() {
-    // Processors
     LifetimeReporter<> other_core_processor{"other_core_processor"};
 
     while (next_pass()) {

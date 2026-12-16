@@ -1,32 +1,43 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["numpy", "matplotlib"]
+# dependencies = ["h5py", "numpy", "pyqt6", "pyqtgraph"]
 # ///
-"""Plots a file that Recorder wrote. The file describes itself: its first line is JSON that names
-each connection (a slot) and says how its records are laid out. Chunks follow, each a u32 for the
-slot, a u32 for the number of records, then that many records of that slot. A sample's record is its
-number as a u64 and its channels' values in order as float32. An event's record is the event as it
-was in memory, and the first line lists its fields, each with its name, type, place, size and count:
-a field of the event's header is named header.sample_number and so on. All little-endian. A file of
-version 1, where an event's record is its header alone, is read too.
+"""Plots a file that Capture wrote, a .bin or a .mat.
 
-    uv run src/tests/plot_recording.py <the program's folder>/runs/<run>/ripple_detector.bin
+    uv run src/tests/plot_recording.py <the program's folder>/runs/<run>/recording.mat
 
-One sample slot is plotted, a panel per channel: the first one, or the one named with --samples.
-Every event slot whose events have a sample number is drawn as vertical lines, a colour per slot. An
-event with a mask of the plotted stream's channels, such as a spike, is drawn on those channels
-only. With --mean-square, a last panel
-shows the mean over the channels of their squared values, which is what RippleDetector compares
-with its threshold.
+Every signal is plotted over the whole recording, a panel per channel: the wheel zooms into time and
+dragging moves through it. Events are drawn as vertical lines, a colour per slot. An event with a
+mask of a signal's channels, such as a spike, is drawn on those channels only. The time axis is the
+first signal's: an event doesn't say which signal numbered it.
+
+A .bin file describes itself: its first line is JSON that names each connection (a slot) and says how
+its records are laid out. Chunks follow, each a u32 for the slot, a u32 for the number of records,
+then that many records of that slot. A sample's record is its number as a u64 and its channels'
+values in order as float32. An event's record is the event as it was in memory, and the first line
+lists its fields, each with its name, type, place, size and count: a field of the event's header is
+named header.sample_number and so on. All little-endian. A file of version 1, where an event's
+record is its header alone, is read too. A .bin file is read into memory whole.
+
+A .mat file is an HDF5 file, in which a slot of samples called signal is the variables signal,
+signal_sample_numbers and signal_rate, and a slot of events called spikes is one variable per field,
+e.g. spikes_sample_number. Its samples are read as they are drawn, never all at once.
 """
 
 import argparse
+import bisect
+import dataclasses
+import itertools
 import json
+import math
+import os
 import pathlib
 import struct
 
-import matplotlib.pyplot as plt
+import h5py
 import numpy as np
+import pyqtgraph as pg
+from PyQt6.QtWidgets import QScrollArea
 
 # An event of a version 1 file, under the names a version 2 file gives the same fields.
 HEADER_ONLY_EVENT_TYPE = np.dtype(
@@ -52,7 +63,21 @@ NUMBER_TYPES = {
 }
 SAMPLE_NUMBER = "header.sample_number"
 CHUNK_HEADER = struct.Struct("<II")
-EVENT_COLOURS = ["tab:red", "tab:purple", "tab:orange", "tab:brown", "tab:pink"]
+# In this order, neighbours can be told apart with any colour vision.
+EVENT_COLOURS = [
+    "#257de0",
+    "#f47230",
+    "#00b894",
+    "#f2a600",
+    "#ee7fac",
+    "#008a17",
+    "#6a4ce2",
+    "#ec4647",
+]
+SIGNAL_COLOUR = "#212121"
+STRETCHES_DRAWN = 4000  # about a wide screen's pixels
+VALUES_READ_AT_ONCE = 8_000_000
+VALUES_IN_VIEW = 1_000_000_000  # more would take many seconds to read at each zoom
 
 
 def event_type_of(slot: dict) -> np.dtype:
@@ -97,8 +122,7 @@ def record_type_of(slot: dict) -> np.dtype:
     return record_type
 
 
-def read_recording(path: pathlib.Path) -> tuple[dict, dict[str, np.ndarray]]:
-    """Returns the file's description and each slot's records, by the slot's name."""
+def read_bin_recording(path: pathlib.Path) -> tuple[dict, dict[str, np.ndarray]]:
     with open(path, "rb") as file:
         description = json.loads(file.readline())
         data = file.read()
@@ -114,7 +138,9 @@ def read_recording(path: pathlib.Path) -> tuple[dict, dict[str, np.ndarray]]:
         slot_index, record_count = CHUNK_HEADER.unpack_from(data, offset)
         offset += CHUNK_HEADER.size
         if slot_index >= len(slots):
-            raise SystemExit(f"{path} holds a chunk of slot {slot_index}, which it doesn't describe")
+            raise SystemExit(
+                f"{path} holds a chunk of slot {slot_index}, which it doesn't describe"
+            )
         byte_count = record_count * record_types[slot_index].itemsize
         if offset + byte_count > len(data):
             # The last chunk is cut short, e.g. because the run was killed.
@@ -129,118 +155,294 @@ def read_recording(path: pathlib.Path) -> tuple[dict, dict[str, np.ndarray]]:
     return description, records
 
 
+class MatRows:
+    """Rows of a .mat file's variable, read from the disk only as they are asked for, by a place or
+    by places such as [first:last]. HDF5 holds a row as MATLAB shows it as a column."""
+
+    def __init__(self, variable: h5py.Dataset, columns: int | slice) -> None:
+        self.variable = variable
+        self.columns = columns
+
+    def __len__(self) -> int:
+        # What stands in a variable without rows isn't its values (see rows_of_mat_variable()).
+        return 0 if "MATLAB_empty" in self.variable.attrs else self.variable.shape[1]
+
+    def __getitem__(self, places: int | slice) -> np.ndarray:
+        return self.variable[self.columns, places].T
+
+
+class MatSamples:
+    """A .mat file's slot of samples, under the names that a .bin file's records give its parts."""
+
+    def __init__(self, numbers: h5py.Dataset, values: h5py.Dataset) -> None:
+        self.parts = {"sample_number": MatRows(numbers, 0), "values": MatRows(values, slice(None))}
+
+    def __len__(self) -> int:
+        return len(self.parts["sample_number"])
+
+    def __getitem__(self, part: str) -> MatRows:
+        return self.parts[part]
+
+
+def rows_of_mat_variable(variable: h5py.Dataset) -> np.ndarray:
+    """All of a variable, as MATLAB shows it. One without rows holds its dimensions instead."""
+    if "MATLAB_empty" in variable.attrs:
+        return np.empty(tuple(int(count) for count in variable[()]), dtype=np.uint8)
+    return variable[()].T
+
+
+def events_of_mat_slot(
+    slot_name: str, variables: dict[str, h5py.Dataset]
+) -> tuple[dict, np.ndarray]:
+    """The description and the records that a .bin file gives the same events. A mask's channels
+    are put back into 64-bit words."""
+    fields, columns = [], {}
+    for variable_name, variable in variables.items():
+        field_name = variable_name.removeprefix(f"{slot_name}_")
+        rows = rows_of_mat_variable(variable)
+        field = {"name": field_name, "count": rows.shape[1]}
+        if f"header.{field_name}" in HEADER_ONLY_EVENT_TYPE.names:
+            field["name"] = f"header.{field_name}"
+        if field_name == "channels" and variable.attrs["MATLAB_class"] == b"logical":
+            field["type"] = "channel_mask"
+            padded = np.zeros((rows.shape[0], math.ceil(rows.shape[1] / 64) * 64), dtype=np.uint8)
+            padded[:, : rows.shape[1]] = rows
+            rows = np.packbits(padded, axis=1, bitorder="little").view("<u8")
+        else:
+            field["type"] = variable.attrs["MATLAB_class"].decode()
+            if rows.shape[1] == 1:
+                rows = rows[:, 0]
+        fields.append(field)
+        columns[field["name"]] = rows
+    records = np.empty(
+        min(len(rows) for rows in columns.values()),
+        dtype=[(name, rows.dtype, rows.shape[1:]) for name, rows in columns.items()],
+    )
+    for name, rows in columns.items():
+        records[name] = rows[: len(records)]
+    return {"name": slot_name, "kind": "events", "fields": fields}, records
+
+
+def read_mat_recording(path: pathlib.Path) -> tuple[dict, dict[str, np.ndarray | MatSamples]]:
+    # Left open, since the samples are read from it later.
+    file = h5py.File(path)
+    # By their place in the file, which is the order of Capture's connections.
+    names = sorted(file, key=lambda name: h5py.h5o.get_info(file[name].id).addr)
+
+    slots, records, names_in_slots = [], {}, set()
+    for name in names:
+        parts = [name, f"{name}_sample_numbers", f"{name}_rate"]
+        if not all(part in file for part in parts):
+            continue
+        values, numbers, rate = (file[part] for part in parts)
+        channel_count = int(values[1]) if "MATLAB_empty" in values.attrs else values.shape[0]
+        slots.append(
+            {"name": name, "kind": "samples", "channels": channel_count, "rate": rate[0, 0]}
+        )
+        records[name] = MatSamples(numbers, values)
+        names_in_slots.update(parts)
+
+    event_variables: dict[str, dict[str, h5py.Dataset]] = {
+        name.removesuffix("_sample_number"): {}
+        for name in names
+        if name.endswith("_sample_number") and name not in names_in_slots
+    }
+    for name in names:
+        if name in names_in_slots:
+            continue
+        slot_names = [
+            slot_name for slot_name in event_variables if name.startswith(f"{slot_name}_")
+        ]
+        if slot_names:
+            # The longest, for a slot whose name starts with another's.
+            event_variables[max(slot_names, key=len)][name] = file[name]
+        else:
+            print(f"{name}: not drawn, since the file gives it no sample number")
+    for slot_name, variables in event_variables.items():
+        slot, records[slot_name] = events_of_mat_slot(slot_name, variables)
+        slots.append(slot)
+    return {"slots": slots}, records
+
+
+def read_recording(
+    path: pathlib.Path,
+) -> tuple[dict, dict[str, np.ndarray | MatSamples]]:
+    """Returns the file's description and each slot's records, by the slot's name."""
+    if path.suffix.lower() == ".mat":
+        return read_mat_recording(path)
+    return read_bin_recording(path)
+
+
+def points_to_draw(
+    samples: np.ndarray | MatSamples, first_row: int, end_row: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Sample numbers, and a row of the channels' values for each. Of more rows than a screen can
+    show, only the smallest and the largest value of each stretch, so no spike is missed."""
+    numbers, values = samples["sample_number"], samples["values"]
+    if end_row - first_row <= 2 * STRETCHES_DRAWN:
+        return numbers[first_row:end_row], values[first_row:end_row]
+    edges = np.linspace(first_row, end_row, STRETCHES_DRAWN + 1).astype(np.int64)
+    values_in_stretch = (
+        (end_row - first_row) // STRETCHES_DRAWN * values[first_row : first_row + 1].size
+    )
+    stretches_at_once = max(1, VALUES_READ_AT_ONCE // values_in_stretch)
+    drawn_numbers, drawn_values = [], []
+    for first_stretch in range(0, STRETCHES_DRAWN, stretches_at_once):
+        part_edges = edges[first_stretch : first_stretch + stretches_at_once + 1]
+        part = values[part_edges[0] : part_edges[-1]]
+        starts = part_edges[:-1] - part_edges[0]
+        extremes = [np.minimum.reduceat(part, starts), np.maximum.reduceat(part, starts)]
+        drawn_values.append(np.stack(extremes, axis=1).reshape(-1, part.shape[1]))
+        drawn_numbers.append(np.repeat(numbers[part_edges[0] : part_edges[-1]][starts], 2))
+    return np.concatenate(drawn_numbers), np.concatenate(drawn_values)
+
+
+@dataclasses.dataclass
+class Signal:
+    samples: np.ndarray | MatSamples
+    panels: list[pg.PlotItem]
+    curves: list[pg.PlotDataItem]
+
+
+def draw_signals(signals: list[Signal], first_sample_number: int, rate: float) -> None:
+    """Draws the part of each signal that is in view."""
+    view_start, view_end = signals[0].panels[0].getViewBox().viewRange()[0]
+    for signal in signals:
+        numbers = signal.samples["sample_number"]
+        # One sample more on each side, so the line reaches the view's edges.
+        first_row = bisect.bisect_left(numbers, first_sample_number + math.floor(view_start * rate))
+        end_row = bisect.bisect_left(numbers, first_sample_number + math.ceil(view_end * rate))
+        drawn_numbers, drawn_values = points_to_draw(
+            signal.samples, max(first_row - 1, 0), min(end_row + 1, len(signal.samples))
+        )
+        # By the sample numbers, so lost samples don't shift everything after them.
+        seconds = (drawn_numbers.astype(np.int64) - first_sample_number) / rate
+        for channel, curve in enumerate(signal.curves):
+            curve.setData(seconds, drawn_values[:, channel])
+
+
+def add_signal(
+    plots: pg.GraphicsLayoutWidget, slot: dict, samples: np.ndarray | MatSamples
+) -> Signal:
+    numbers = samples["sample_number"]
+    lost_sample_count = int(numbers[-1]) - int(numbers[0]) + 1 - len(samples)
+    plots.nextRow()
+    plots.addLabel(
+        f"{slot['name']}: {slot['channels']} channel{'' if slot['channels'] == 1 else 's'} at "
+        f"{slot['rate']:g} Hz, {len(samples)} samples, {lost_sample_count} lost"
+    )
+    signal = Signal(samples, [], [])
+    for channel in range(slot["channels"]):
+        plots.nextRow()
+        panel = plots.addPlot()
+        plots.ci.layout.setRowPreferredHeight(plots.ci.currentRow, 100)
+        plots.ci.layout.setRowStretchFactor(plots.ci.currentRow, 1)
+        panel.showGrid(x=True, y=True, alpha=0.15)
+        panel.setMouseEnabled(y=False)
+        panel.setLabel("left", f"channel {channel}<br>(µV)")
+        panel.getAxis("left").setWidth(100)
+        panel.getAxis("left").enableAutoSIPrefix(False)
+        panel.getAxis("bottom").enableAutoSIPrefix(False)
+        panel.getAxis("bottom").setStyle(showValues=False)
+        signal.panels.append(panel)
+        signal.curves.append(panel.plot(pen=SIGNAL_COLOUR))
+    return signal
+
+
+def add_events(
+    signals: list[Signal], slot: dict, events: np.ndarray, seconds: np.ndarray, colour: str
+) -> None:
+    pen = pg.mkPen(colour, width=2)
+    for signal in signals:
+        channel_count = len(signal.panels)
+        is_on_channel = np.ones((len(events), channel_count), dtype=bool)
+        for field in slot.get("fields", []):
+            if field["type"] == "channel_mask" and field["count"] == channel_count:
+                is_on_channel = channels_of_mask(events[field["name"]], channel_count)
+                break
+        for channel, panel in enumerate(signal.panels):
+            panel.addItem(pg.VTickGroup(seconds[is_on_channel[:, channel]], yrange=[0, 1], pen=pen))
+    # An empty line, since the legend can't show a VTickGroup.
+    signals[0].panels[0].plot(pen=pen, name=slot["name"])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("recording", type=pathlib.Path)
-    parser.add_argument("--samples", help="the sample slot to plot; the first one if left out")
-    parser.add_argument("--start", type=float, default=0.0, help="seconds after the first sample")
-    parser.add_argument("--duration", type=float, default=2.0, help="seconds to plot")
     parser.add_argument(
-        "--mean-square", action="store_true", help="add a panel with the channels' mean square"
+        "--output", type=pathlib.Path, help="save a PNG instead of opening a window"
     )
-    parser.add_argument("--output", type=pathlib.Path, help="save a PNG instead of opening a window")
     arguments = parser.parse_args()
 
     description, records = read_recording(arguments.recording)
-    slots = description["slots"]
-    for slot in slots:
-        print(f"slot {slot['name']}: {slot['kind']}, {records[slot['name']].size} records")
-
+    for slot in description["slots"]:
+        print(f"{slot['name']}: {len(records[slot['name']])} {slot['kind']}")
+    slots = [slot for slot in description["slots"] if len(records[slot["name"]]) > 0]
     sample_slots = [slot for slot in slots if slot["kind"] == "samples"]
-    if arguments.samples is not None:
-        sample_slots = [slot for slot in sample_slots if slot["name"] == arguments.samples]
-    if not sample_slots:
-        raise SystemExit("no such sample slot in the recording")
-    sample_slot = sample_slots[0]
-    samples = records[sample_slot["name"]]
-    if samples.size == 0:
-        raise SystemExit(f"slot {sample_slot['name']} holds no samples")
-    channel_count = sample_slot["channels"]
-    rate = sample_slot["rate"]
-
-    sample_numbers = samples["sample_number"]
-    first_sample_number = int(sample_numbers[0])
-    # From the sample numbers, not from the position in the file, so lost samples leave a gap in
-    # the plot instead of shifting everything after them.
-    seconds = (sample_numbers - sample_numbers[0]) / rate
-    lost_sample_count = int(sample_numbers[-1]) - first_sample_number + 1 - sample_numbers.size
-    print(
-        f"{sample_slot['name']}: samples {first_sample_number} to {sample_numbers[-1]}, "
-        f"{seconds[-1]:.3f} s, {lost_sample_count} lost"
-    )
-
-    window_end = arguments.start + arguments.duration
-    is_shown = (seconds >= arguments.start) & (seconds < window_end)
-    if not is_shown.any():
-        raise SystemExit(f"nothing to plot: the recording is {seconds[-1]:.3f} s long")
-    shown_seconds = seconds[is_shown]
-    shown_values = samples["values"][is_shown]
-
-    panel_count = channel_count + (1 if arguments.mean_square else 0)
-    figure, axes = plt.subplots(
-        panel_count, 1, sharex=True, squeeze=False, figsize=(12, 2 * panel_count)
-    )
-    panels = axes[:, 0]
-    for channel in range(channel_count):
-        panels[channel].plot(shown_seconds, shown_values[:, channel], linewidth=0.6)
-        panels[channel].set_ylabel(f"channel {channel}\n(µV)")
-    if arguments.mean_square:
-        mean_square = np.mean(shown_values.astype(np.float64) ** 2, axis=1)
-        panels[-1].plot(shown_seconds, mean_square, linewidth=0.6, color="tab:green")
-        panels[-1].set_ylabel("mean square\n(µV²)")
-
     event_slots = [slot for slot in slots if slot["kind"] == "events"]
-    for event_slot_index, event_slot in enumerate(event_slots):
+    if not sample_slots:
+        raise SystemExit("nothing to plot: the recording holds no samples")
+
+    if arguments.output is not None:
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    application = pg.mkQApp("plot_recording")
+    pg.setConfigOptions(background="w", foreground="k")
+    plots = pg.GraphicsLayoutWidget()
+    signals = [add_signal(plots, slot, records[slot["name"]]) for slot in sample_slots]
+    panels = [panel for signal in signals for panel in signal.panels]
+
+    rate = sample_slots[0]["rate"]
+    first_sample_number = int(signals[0].samples["sample_number"][0])
+    panels[-1].getAxis("bottom").setStyle(showValues=True)
+    panels[-1].setLabel("bottom", f"time since sample {first_sample_number} (s)")
+    panels[0].addLegend(offset=(-10, 5), brush="#ffffffd0")
+    for event_slot, colour in zip(event_slots, itertools.cycle(EVENT_COLOURS)):
         events = records[event_slot["name"]]
         if SAMPLE_NUMBER not in events.dtype.names:
             print(f"{event_slot['name']}: not drawn, since its events have no sample number")
             continue
-        event_seconds = (events[SAMPLE_NUMBER].astype(np.int64) - first_sample_number) / rate
-        is_event_shown = (event_seconds >= arguments.start) & (event_seconds < window_end)
-        shown_event_seconds = event_seconds[is_event_shown]
-        # A mask of the plotted stream's channels says on which panels each event is drawn.
-        mask_fields = [
-            field
-            for field in event_slot.get("fields", [])
-            if field["type"] == "channel_mask" and field["count"] == channel_count
-        ]
-        if mask_fields:
-            is_on_channel = channels_of_mask(
-                events[mask_fields[0]["name"]][is_event_shown], channel_count
-            )
-        else:
-            is_on_channel = np.ones((shown_event_seconds.size, channel_count), dtype=bool)
-        print(f"{event_slot['name']}: {shown_event_seconds.size} of its events are in the plot:")
-        for event_second, channels_of_event in zip(shown_event_seconds, is_on_channel):
-            channel_text = (
-                f", channels {np.flatnonzero(channels_of_event).tolist()}" if mask_fields else ""
-            )
-            print(f"  at {event_second:.6f} s{channel_text}")
-        colour = EVENT_COLOURS[event_slot_index % len(EVENT_COLOURS)]
-        for channel in range(channel_count):
-            for event_second in shown_event_seconds[is_on_channel[:, channel]]:
-                panels[channel].axvline(event_second, color=colour, linewidth=0.8)
-        for panel in panels[channel_count:]:
-            for event_second in shown_event_seconds:
-                panel.axvline(event_second, color=colour, linewidth=0.8)
-        if shown_event_seconds.size > 0:
-            # An empty line, for the legend alone: the first event may not be on the first channel.
-            panels[0].plot([], [], color=colour, linewidth=0.8, label=event_slot["name"])
-    if event_slots and panels[0].get_legend_handles_labels()[0]:
-        panels[0].legend(loc="upper right")
+        seconds = (events[SAMPLE_NUMBER].astype(np.int64) - first_sample_number) / rate
+        add_events(signals, event_slot, events, seconds, colour)
 
-    panels[-1].set_xlabel(f"time since sample {first_sample_number} (s)")
-    figure.suptitle(
-        f"{arguments.recording.name}, slot {sample_slot['name']}: {sample_numbers.size} samples, "
-        f"{lost_sample_count} lost, {channel_count} channels at {rate:g} Hz"
-    )
-    figure.tight_layout()
+    start = min(int(signal.samples["sample_number"][0]) for signal in signals)
+    end = max(int(signal.samples["sample_number"][-1]) for signal in signals)
+    # A little wider than the samples, so an event on the first or last one isn't on the edge.
+    margin = max(end - start, 1) * 0.01
+    start_second = (start - margin - first_sample_number) / rate
+    end_second = (end + margin - first_sample_number) / rate
+    values_per_second = sum(slot["channels"] * slot["rate"] for slot in sample_slots)
+    seconds_in_view = min(end_second - start_second, VALUES_IN_VIEW / values_per_second)
+    if seconds_in_view < end_second - start_second:
+        print(
+            f"{seconds_in_view:.0f} s of {(end - start) / rate:.0f} s are in view: drag to move on"
+        )
+    for panel in panels:
+        panel.setLimits(xMin=start_second, xMax=end_second, maxXRange=seconds_in_view)
+        if panel is not panels[0]:
+            panel.setXLink(panels[0])
+    panels[0].setXRange(start_second, start_second + seconds_in_view, padding=0)
+    draw_signals(signals, first_sample_number, rate)
 
     if arguments.output is not None:
-        figure.savefig(arguments.output, dpi=150)
+        plots.resize(1800, 300 * len(panels) + 100)
+        if not plots.grab().save(str(arguments.output), "PNG"):
+            raise SystemExit(f"could not save {arguments.output}")
         print(f"saved {arguments.output}")
     else:
-        plt.show()
+        # It redraws only for as long as this variable holds it.
+        redraw = pg.SignalProxy(  # noqa: F841
+            panels[0].getViewBox().sigXRangeChanged,
+            rateLimit=20,
+            slot=lambda _: draw_signals(signals, first_sample_number, rate),
+        )
+        plots.setMinimumHeight(100 * len(panels))
+        window = QScrollArea()
+        window.setWindowTitle(str(arguments.recording))
+        window.setWidgetResizable(True)
+        window.setWidget(plots)
+        window.resize(1200, 800)
+        window.show()
+        application.exec()
 
 
 if __name__ == "__main__":

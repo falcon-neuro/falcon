@@ -4,13 +4,12 @@
 // -70 µV once per period, each channel at its own time. 70 channels, so that a spike's channel
 // mask takes two 64-bit words and the last of them is partly padding.
 #include "../core/engine.cpp"
-#include "../processors/recorder.cpp"
+#include "../processors/capture.cpp"
 #include "../processors/signal_generator.cpp"
 #include "../processors/spike_detector.cpp"
 
 using TestStream = StreamInfo<70, 30000.0, float>;
 
-// Connections between cores
 SampleRing<TestStream, 64> signal_generator_output_ring_to_core5{
     "signal_generator_output_ring_to_core5"};
 // Half a second of samples, so a write that blocks for a while loses none.
@@ -20,14 +19,12 @@ EventRing<Spikes<TestStream>, 1, 64> spike_detector_output_ring_to_core8{
     "spike_detector_output_ring_to_core8"};
 
 void core4() {
-    // Processors
     SignalGenerator<
         TestStream,
         {.last_channel = 69, .waveform = Waveform::Square, .frequency = 5, .amplitude = 100}>
         signal_generator{"signal_generator"};
 
-    // Connections
-    // Read on two other cores, the spike detector's and the recorder's.
+    // Read on two other cores, the spike detector's and Capture's.
     SampleBuffer<TestStream> signal_generator_output_buffer{signal_generator_output_ring_to_core5,
                                                             signal_generator_output_ring_to_core8};
 
@@ -37,7 +34,6 @@ void core4() {
 }
 
 void core5() {
-    // Processors
     SpikeDetector<TestStream, {.threshold = -70}> spike_detector{"spike_detector"};
 
     while (next_pass()) {
@@ -49,14 +45,13 @@ void core5() {
 }
 
 void core8() {
-    // Processors
-    Recorder<Slots<Slot<"signal_generator_output", SampleBuffer<TestStream>>,
-                   Slot<"spike_detector_output", EventBuffer<Spikes<TestStream>, 1>>>,
-             {.file_name = "spike_recording.bin"}>
-        recorder{"recorder"};
+    Capture<Slots<Slot<"signal_generator_output", SampleBuffer<TestStream>>,
+                  Slot<"spike_detector_output", EventBuffer<Spikes<TestStream>, 1>>>,
+            {.file_name = "spike_recording"}>
+        capture{"capture"};
 
     while (next_pass()) {
-        recorder.process({
+        capture.process({
             .inputs =
                 {
                     signal_generator_output_ring_to_core8,
@@ -67,7 +62,7 @@ void core8() {
 }
 
 int main(int argument_count, char** arguments) {
-    // The recorder writes to a file, so its core isn't a realtime one.
+    // Capture writes to a file, so its core isn't a realtime one.
     return run_on_cores(argument_count, arguments,
                         {
                             {.core_number = 4, .entry_point = core4},

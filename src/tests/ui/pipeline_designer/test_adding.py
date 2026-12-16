@@ -10,7 +10,7 @@ def test_panel_lists_inputs_then_operators_then_outputs():
         inputs = ["EventGenerator", "SignalGenerator"]
         operators = ["FirFilter", "IirFilter", "LevelCrossingDetector", "RippleDetector",
                      "SpikeDetector", "Trigger"]
-        outputs = ["EventLogger", "LatencyBenchmark", "PCIeParallelOutput", "Recorder"]
+        outputs = ["EventLogger", "LatencyBenchmark", "PCIeParallelOutput", "Capture"]
         lowest_input = max(targets[f"panel/{name}"].bottom for name in inputs)
         highest_operator = min(targets[f"panel/{name}"].top for name in operators)
         lowest_operator = max(targets[f"panel/{name}"].bottom for name in operators)
@@ -59,6 +59,27 @@ def test_processor_dragged_from_the_panel_sits_unconnected_in_its_core():
         assert designer.rows(0) == [[(generator, 0), (logger, 1)]]
 
 
+def test_processor_dragged_from_the_panel_has_its_options_panel_open():
+    with Designer() as designer:
+        assert not designer.has_target("options_panel")
+        generator = designer.add_processor("EventGenerator", core=0)
+        assert designer.state()["selected"] == generator
+        assert designer.has_target("options_panel")
+        # The options shown are always those of the one dropped last.
+        logger = designer.add_processor("EventLogger", core=1)
+        assert designer.state()["selected"] == logger
+
+
+def test_processor_moved_to_another_core_does_not_open_its_options_panel():
+    with Designer() as designer:
+        trigger = designer.add_processor("Trigger", core=0)
+        designer.close_options_panel()
+        designer.drag_to_drop_place(f"block/{trigger}/handle", core=1)
+        designer.drop()
+        assert designer.processors()[trigger]["core"] == 1
+        assert designer.state()["selected"] is None
+
+
 def test_a_second_processor_of_a_type_gets_a_name_of_its_own():
     with Designer() as designer:
         designer.add_processor("Trigger", core=0)
@@ -68,7 +89,7 @@ def test_a_second_processor_of_a_type_gets_a_name_of_its_own():
 def test_drag_released_outside_every_core_adds_nothing():
     with Designer() as designer:
         designer.start_drag("panel/Trigger")
-        designer.drag_to(designer.target("panel/Recorder").point())
+        designer.drag_to(designer.target("panel/Capture").point())
         designer.drop()
         assert designer.state()["processors"] == []
 
@@ -83,7 +104,7 @@ def test_every_core_offered_shows_during_a_drag_and_stays_only_if_used():
         state = designer.state()
         assert state["shown_cores"] == sorted(state["offered_cores"])
         assert designer.has_target("core/1")
-        designer.drag_to(designer.target("panel/Recorder").point())
+        designer.drag_to(designer.target("panel/Capture").point())
         designer.drop()
         assert designer.state()["shown_cores"] == [0]
         assert not designer.has_target("core/1")
@@ -133,7 +154,7 @@ def test_a_drop_place_stands_left_of_each_chain_and_right_of_the_last():
         trigger = designer.add_processor("Trigger", core=0)
 
         # Two chains: the generator with its logger under it, and the trigger.
-        designer.drag_over_core("panel/Recorder", core=0)
+        designer.drag_over_core("panel/Capture", core=0)
         places = designer.drop_places()
         targets = designer.targets()
         assert len(places) == 3
@@ -180,7 +201,7 @@ def test_only_the_core_under_the_mouse_shows_drop_places():
         assert len(places) == 2
         assert all(core_1.left <= place.left and place.right <= core_1.right for place in places)
 
-        designer.drag_to(designer.target("panel/Recorder").point())
+        designer.drag_to(designer.target("panel/Capture").point())
         assert designer.drop_places() == []
         designer.drop()
 
@@ -212,6 +233,6 @@ def test_nothing_moves_while_a_processor_is_dragged():
         assert places_of_boxes_and_blocks() == before
         designer.drag_to(designer.target("core/1").point())
         assert places_of_boxes_and_blocks() == before
-        designer.drag_to(designer.target("panel/Recorder").point())
+        designer.drag_to(designer.target("panel/Capture").point())
         designer.drop()
         assert places_of_boxes_and_blocks() == before

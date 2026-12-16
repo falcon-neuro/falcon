@@ -50,37 +50,6 @@ struct NeuralynxRecord {
     static constexpr std::size_t most_data_values = most_fields - fields_besides_data;
 };
 
-// Whether a string option is an IPv4 address as the socket takes one: four numbers from 0 to 255
-// with dots between them, none written with a leading zero.
-[[nodiscard]] constexpr bool is_ipv4_address(const Str& text) {
-    const std::string_view address = text.c_str();
-    int finished_number_count = 0;
-    int digit_count = 0;
-    int number = 0;
-    for (const char character : address) {
-        if (character == '.') {
-            if (digit_count == 0) {
-                return false;
-            }
-            ++finished_number_count;
-            digit_count = 0;
-            number = 0;
-            continue;
-        }
-        const bool is_digit = character >= '0' && character <= '9';
-        const bool has_leading_zero = digit_count > 0 && number == 0;
-        if (!is_digit || has_leading_zero) {
-            return false;
-        }
-        number = (number * 10) + (character - '0');
-        ++digit_count;
-        if (number > 255) {
-            return false;
-        }
-    }
-    return digit_count > 0 && finished_number_count == 3;
-}
-
 struct NeuralynxInputOptions {
     /// The IP address on this computer that the data arrives at, e.g. 192.168.3.100. The
     /// acquisition system sends its data to one fixed address, so the network card that receives
@@ -142,8 +111,9 @@ struct NeuralynxInput : NeedsItsOwnCore {
 
     explicit NeuralynxInput(ProcessorName processor_name) : name(processor_name, this) {
         constexpr double milliseconds_per_second = 1000;
-        no_data_warning_ticks_ = static_cast<u64>(options.no_data_warning_milliseconds /
-                                                  milliseconds_per_second * tsc_ticks_per_second);
+        no_data_warning_ticks_ =
+            static_cast<u64>(options.no_data_warning_milliseconds / milliseconds_per_second *
+                             falcon::tsc_ticks_per_second);
         warn_about_interrupt_batching(name);
         socket_.open_and_listen(name);
         log(name, "listening on {}:{} for the acquisition system's records",

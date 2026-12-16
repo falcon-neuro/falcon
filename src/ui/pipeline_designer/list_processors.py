@@ -201,6 +201,20 @@ def initializer_text(source, field):
     return source_text(source, initializers[0]) if initializers else ""
 
 
+def file_kinds_of(field_type, where, problems):
+    """The kinds of file that a FilePath option takes, e.g. [".ncs"], or ["*"] for any file, as
+    clang gives the type; none for any other type. The type as resolved is read too, for a
+    FilePath given another name."""
+    file_path_types = [written for written in (field_type["qualType"], field_type.get("desugaredQualType", ""))
+                       if written.startswith("FilePath<")]
+    if not file_path_types:
+        return []
+    kinds = re.findall(r'"([^"]*)"', file_path_types[0])
+    if not kinds:
+        problems.append("%s: no kind of file could be read from the type `%s`" % (where, file_path_types[0]))
+    return kinds
+
+
 # A type written as one of these words is no fixed list of values, so clang isn't asked about it.
 PLAIN_TYPES = {"bool", "char", "double", "float", "int", "long", "short", "unsigned"}
 
@@ -337,7 +351,8 @@ def read_file(clang, clang_flags, source_root, path):
                 problems.append("%s:%d: the option `%s` has no doc comment (///) written for the user" % (path, line_of(source, field), field["name"]))
             options.append({"name": field["name"], "type": field["type"]["qualType"],
                             "default": initializer_text(source, field) or "", "description": option_description,
-                            "choices": choices_of(clang, clang_flags, path, field["type"]["qualType"], choices_cache)})
+                            "choices": choices_of(clang, clang_flags, path, field["type"]["qualType"], choices_cache),
+                            "file_kinds": file_kinds_of(field["type"], "%s:%d" % (path, line_of(source, field)), problems)})
 
         ports = [read_port(source, field, "%s:%d" % (path, line_of(source, field)), problems) for field in fields_of(connections[0])]
 
@@ -511,13 +526,20 @@ def write_output(output, processors, events):
                     len(option["choices"]), name, option["name"]))
                 lines += ["    %s," % literal(choice) for choice in option["choices"]]
                 lines.append("}};")
+            if option["file_kinds"]:
+                lines.append("inline constexpr std::array<const char*, %d> %s_%s_file_kinds{{" % (
+                    len(option["file_kinds"]), name, option["name"]))
+                lines += ["    %s," % literal(kind) for kind in option["file_kinds"]]
+                lines.append("}};")
         lines.append("inline constexpr std::array<OptionDescription, %d> %s_options{{" % (len(processor["options"]), name))
         for option in processor["options"]:
             lines.append("    OptionDescription{.name = %s, .type = %s, .default_value = %s," % (
                 literal(option["name"]), literal(option["type"]), literal(option["default"])))
             lines.append("                      .description = %s," % literal(option["description"]))
-            lines.append("                      .choices = %s}," % (
+            lines.append("                      .choices = %s," % (
                 "%s_%s_choices" % (name, option["name"]) if option["choices"] else "{}"))
+            lines.append("                      .file_kinds = %s}," % (
+                "%s_%s_file_kinds" % (name, option["name"]) if option["file_kinds"] else "{}"))
         lines.append("}};")
         lines.append("inline constexpr std::array<OptionConstant, %d> %s_constants{{" % (len(processor["constants"]), name))
         lines += ["    OptionConstant{.name = %s, .value = %s}," % (literal(constant["name"]), literal(constant["value"]))

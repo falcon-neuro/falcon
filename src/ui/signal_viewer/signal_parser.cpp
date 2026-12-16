@@ -1,3 +1,5 @@
+// Legacy viewer of one Neuropixels probe, kept for reference only: nothing builds it.
+/*
 #pragma once
 #include <immintrin.h>
 #include <atomic>
@@ -176,3 +178,4 @@ public:
         gpu_renderer_.add_draw_callback(draw_list, first_channel, channel_count, origin, row_pitch);
     }
 };
+*/
