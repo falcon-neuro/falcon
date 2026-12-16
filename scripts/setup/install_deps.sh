@@ -22,5 +22,6 @@ sudo apt-get install -y \
   libgl1-mesa-dev \
   libegl1-mesa-dev \
   liburing-dev \
+  libhdf5-dev \
   python3-jinja2 \
   libdecor-0-plugin-1-gtk

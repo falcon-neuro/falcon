@@ -832,7 +832,7 @@ inline void test_writer_writes_a_capture_with_its_slots(Failures& failures) {
         "    Capture<Slots<Slot<\"signal_generator_output\", "
         "SampleBuffer<SignalGeneratorStream>>, "
         "Slot<\"spike_detector_output\", EventBuffer<Spikes<SignalGeneratorStream>, 1>>>, "
-        "{.file_name = \"recording.bin\"}> capture{\"capture\"};\n");
+        "{.file_name = \"recording\", .file_type = FileType::Bin}> capture{\"capture\"};\n");
     expect_text_holds(failures, "the capture's call", text,
                       "        capture.process({.inputs = {signal_generator_output_ring_to_core8, "
                       "spike_detector_output_ring_to_core8}});\n");
@@ -845,9 +845,9 @@ inline void test_writer_writes_a_capture_with_its_slots(Failures& failures) {
     add_named(with_nothing_connected, {.type_name = "Capture", .name = "capture"});
     const WrittenText written_unconnected = write_pipeline(with_nothing_connected);
     const std::string unconnected_text = text_or_problem_of(written_unconnected);
-    expect_text_holds(
-        failures, "a capture with nothing connected", unconnected_text,
-        "    Capture<Slots<>, {.file_name = \"recording.bin\"}> capture{\"capture\"};\n");
+    expect_text_holds(failures, "a capture with nothing connected", unconnected_text,
+                      "    Capture<Slots<>, {.file_name = \"recording\", .file_type = "
+                      "FileType::Bin}> capture{\"capture\"};\n");
     expect_text_holds(failures, "its call", unconnected_text, "        capture.process({});\n");
     expect_equal_texts(failures, "the unconnected graph that was read back",
                        described_after_round_trip(with_nothing_connected),

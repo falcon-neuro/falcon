@@ -158,6 +158,7 @@ In all of them, `sample` is the sample number of the threshold crossing, so ever
 
 ### Recording formats
 Recordings need proper file formats, such as NWB. Decided: later, since supporting NWB isn't affordable now. Until then Capture writes a format of its own, one file for all its connections, as a session in NWB is one file (see **Capture** in engine.md). Not designed yet: which formats, and how Recorder writes them.
+- **How a scientist opens a recording** (asked by the user on 16 December 2026): Capture gets a file type to choose, `bin`, `npy` or `mat` (see **File types** in [processors/capture.md](processors/capture.md)). Parked, listed by the agent: a Python package or a MATLAB function that reads `bin`, whose name other tools take for raw samples alone; raw samples for spike sorters; a window that opens a recording, e.g. the ephys viewer or `plot_recording.py` (see **`plot_recording.py` as a Python app of its own** under **UI**).
 
 ### Experiment files
 - **Each experiment is saved as one plain zip file** (e.g. `my_experiment.zip`) containing `pipeline.cpp` and every resource it uses.

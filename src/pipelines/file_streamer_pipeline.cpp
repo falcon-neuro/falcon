@@ -21,7 +21,7 @@ void core4() {
 
 void core5() {
     Capture<Slots<Slot<"file_streamer_output", SampleBuffer<RecordingStream>>>,
-            {.file_name = "file_streamer.bin"}>
+            {.file_name = "file_streamer"}>
         capture{"capture"};
 
     while (next_pass()) {

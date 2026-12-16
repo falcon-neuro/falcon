@@ -47,7 +47,7 @@ void core5() {
 void core8() {
     Capture<Slots<Slot<"signal_generator_output", SampleBuffer<TestStream>>,
                   Slot<"spike_detector_output", EventBuffer<Spikes<TestStream>, 1>>>,
-            {.file_name = "spike_recording.bin"}>
+            {.file_name = "spike_recording"}>
         capture{"capture"};
 
     while (next_pass()) {

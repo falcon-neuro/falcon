@@ -180,6 +180,13 @@ foreach(FALCON_EXTENSION_TARGET ${FALCON_EXTENSION_TARGETS})
     target_include_directories(falcon SYSTEM PRIVATE ${FALCON_EXTENSION_INCLUDES})
 endforeach()
 
+# HDF5 writes MATLAB's .mat files (see src/core/mat_file.cpp).
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(FALCON_HDF5 REQUIRED IMPORTED_TARGET hdf5-serial)
+# Only for the lint, as an extension's include directories above.
+target_include_directories(falcon SYSTEM PRIVATE ${FALCON_HDF5_INCLUDE_DIRS})
+list(TRANSFORM FALCON_HDF5_INCLUDE_DIRS PREPEND "-isystem" OUTPUT_VARIABLE FALCON_HDF5_INCLUDE_FLAGS)
+
 # The list of processors for the UI and the generator, read from the processors' source by
 # src/ui/pipeline_designer/list_processors.py. It is made again when a processor is added or changed.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -198,7 +205,7 @@ add_custom_command(
             --output ${FALCON_ALL_PROCESSORS_FILE}
             ${FALCON_PROCESSOR_SOURCES}
             -- -std=c++26 -stdlib=libc++ -mavx2 -mfma -march=native -I ${CMAKE_SOURCE_DIR}/src
-            ${FALCON_EXTENSION_INCLUDE_FLAGS}
+            ${FALCON_EXTENSION_INCLUDE_FLAGS} ${FALCON_HDF5_INCLUDE_FLAGS}
     DEPENDS ${CMAKE_SOURCE_DIR}/src/ui/pipeline_designer/list_processors.py
             ${FALCON_PROCESSOR_SOURCES}
             ${FALCON_ENGINE_SOURCES}
@@ -235,6 +242,18 @@ add_dependencies(pipeline_file_test falcon_all_processors)
 # some of the UI's files, and not find them.
 set_target_properties(pipeline_file_test PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
 
+# The program that writes the .mat files which src/tests/mat_file/run.py checks.
+add_executable(mat_file_test
+    src/tests/mat_file/mat_file_test.cpp
+)
+target_compile_options(mat_file_test PRIVATE $<TARGET_PROPERTY:falcon,COMPILE_OPTIONS>)
+target_compile_definitions(mat_file_test PRIVATE $<TARGET_PROPERTY:falcon,COMPILE_DEFINITIONS>)
+target_link_options(mat_file_test PRIVATE $<TARGET_PROPERTY:falcon,LINK_OPTIONS>)
+target_include_directories(mat_file_test PRIVATE src)
+target_link_libraries(mat_file_test PRIVATE PkgConfig::FALCON_HDF5)
+# Kept out of the list the lint reads, as pipeline_file_test is, for the reason given there.
+set_target_properties(mat_file_test PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
+
 # How the app's Compile button builds a pipeline (see src/ui/pipeline_designer/pipeline_build.cpp).
 # The app runs this target's compile and link command itself, on each pipeline in a folder of its
 # own, so that compiles run at once; the target is never built. CMake's file API describes it with
@@ -249,7 +268,9 @@ target_compile_definitions(falcon_pipeline PRIVATE
 )
 target_link_options(falcon_pipeline PRIVATE $<TARGET_PROPERTY:falcon,LINK_OPTIONS>)
 target_include_directories(falcon_pipeline PRIVATE src)
-target_link_libraries(falcon_pipeline PRIVATE pthread rt uring ${FALCON_EXTENSION_TARGETS})
+target_link_libraries(falcon_pipeline PRIVATE
+    pthread rt uring PkgConfig::FALCON_HDF5 ${FALCON_EXTENSION_TARGETS}
+)
 set_target_properties(falcon_pipeline PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
 # Asked from here, not through query files written during the configuration: CMake reads those
 # before the configuration starts, so a new build folder would get no reply on its first one.
@@ -287,7 +308,9 @@ function(falcon_add_debug_pipeline target_name optimisation_flag)
     )
     target_link_options(${target_name} PRIVATE $<TARGET_PROPERTY:falcon,LINK_OPTIONS>)
     target_include_directories(${target_name} PRIVATE src)
-    target_link_libraries(${target_name} PRIVATE pthread rt uring ${FALCON_EXTENSION_TARGETS})
+    target_link_libraries(${target_name} PRIVATE
+        pthread rt uring PkgConfig::FALCON_HDF5 ${FALCON_EXTENSION_TARGETS}
+    )
     set_target_properties(${target_name} PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
 endfunction()
 falcon_add_debug_pipeline(falcon_debug_pipeline -O3)

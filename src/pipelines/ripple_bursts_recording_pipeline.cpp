@@ -24,7 +24,7 @@ void core4() {
 
 void core8() {
     Capture<Slots<Slot<"ripple_bursts", SampleBuffer<RippleTestStream>>>,
-            {.file_name = "ripple_bursts.bin"}>
+            {.file_name = "ripple_bursts"}>
         capture{"capture"};
 
     while (next_pass()) {

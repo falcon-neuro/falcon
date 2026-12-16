@@ -96,6 +96,9 @@ A program of its own, `src/tests/ui/pipeline_file/pipeline_file_test.cpp`, since
 - **It reads the repository's pipelines**, so `run.py` hands it the repository's folder; started without it, the tests that need a file say so.
 - **What they don't cover**: whether what the writer writes compiles and runs, which isn't tried (see **The writer, its first step** in generator.md).
 
+## Test of the .mat writer
+`uv run src/tests/mat_file/run.py`, after a build: what it checks is under **Where it stands** in [processors/capture.md](processors/capture.md).
+
 ## Done
 What exists and has run. No test of the engine has a `run.py` yet: each is judged by hand, from its log, against what its first comment says to expect.
 - **How a run is made by hand**: once, with `timeout --preserve-status -s INT <seconds> ./falcon`, so it ends by the signal Ctrl+C sends and reports the program's own exit code. Without `--preserve-status` the code is `timeout`'s own, 124.

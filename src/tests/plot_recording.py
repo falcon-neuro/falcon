@@ -1,16 +1,10 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["numpy", "matplotlib", "pyside6-essentials"]
+# dependencies = ["h5py", "matplotlib", "numpy", "pyside6-essentials"]
 # ///
-"""Plots a file that Capture wrote. The file describes itself: its first line is JSON that names
-each connection (a slot) and says how its records are laid out. Chunks follow, each a u32 for the
-slot, a u32 for the number of records, then that many records of that slot. A sample's record is its
-number as a u64 and its channels' values in order as float32. An event's record is the event as it
-was in memory, and the first line lists its fields, each with its name, type, place, size and count:
-a field of the event's header is named header.sample_number and so on. All little-endian. A file of
-version 1, where an event's record is its header alone, is read too.
+"""Plots a file that Capture wrote, a .bin or a .mat.
 
-    uv run src/tests/plot_recording.py <the program's folder>/runs/<run>/ripple_detector.bin
+    uv run src/tests/plot_recording.py <the program's folder>/runs/<run>/recording.mat
 
 One sample slot is plotted, a panel per channel: the first one, or the one named with --samples.
 Every event slot whose events have a sample number is drawn as vertical lines, a colour per slot. An
@@ -18,13 +12,28 @@ event with a mask of the plotted stream's channels, such as a spike, is drawn on
 only. With --mean-square, a last panel
 shows the mean over the channels of their squared values, which is what RippleDetector compares
 with its threshold.
+
+A .bin file describes itself: its first line is JSON that names each connection (a slot) and says how
+its records are laid out. Chunks follow, each a u32 for the slot, a u32 for the number of records,
+then that many records of that slot. A sample's record is its number as a u64 and its channels'
+values in order as float32. An event's record is the event as it was in memory, and the first line
+lists its fields, each with its name, type, place, size and count: a field of the event's header is
+named header.sample_number and so on. All little-endian. A file of version 1, where an event's
+record is its header alone, is read too. A .bin file is read into memory whole.
+
+A .mat file is an HDF5 file, in which a slot of samples called signal is the variables signal,
+signal_sample_numbers and signal_rate, and a slot of events called spikes is one variable per field,
+e.g. spikes_sample_number. Only the samples to plot are read from it.
 """
 
 import argparse
+import bisect
 import json
+import math
 import pathlib
 import struct
 
+import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -97,8 +106,7 @@ def record_type_of(slot: dict) -> np.dtype:
     return record_type
 
 
-def read_recording(path: pathlib.Path) -> tuple[dict, dict[str, np.ndarray]]:
-    """Returns the file's description and each slot's records, by the slot's name."""
+def read_bin_recording(path: pathlib.Path) -> tuple[dict, dict[str, np.ndarray]]:
     with open(path, "rb") as file:
         description = json.loads(file.readline())
         data = file.read()
@@ -129,6 +137,122 @@ def read_recording(path: pathlib.Path) -> tuple[dict, dict[str, np.ndarray]]:
     return description, records
 
 
+class MatRows:
+    """Rows of a .mat file's variable, read from the disk only as they are asked for, by a place or
+    by places such as [first:last]. HDF5 holds a row as MATLAB shows it as a column."""
+
+    def __init__(self, variable: h5py.Dataset, columns: int | slice) -> None:
+        self.variable = variable
+        self.columns = columns
+
+    def __len__(self) -> int:
+        # What stands in a variable without rows isn't its values (see rows_of_mat_variable()).
+        return 0 if "MATLAB_empty" in self.variable.attrs else self.variable.shape[1]
+
+    def __getitem__(self, places: int | slice) -> np.ndarray:
+        return self.variable[self.columns, places].T
+
+
+class MatSamples:
+    """A .mat file's slot of samples, under the names that a .bin file's records give its parts."""
+
+    def __init__(self, numbers: h5py.Dataset, values: h5py.Dataset) -> None:
+        self.parts = {"sample_number": MatRows(numbers, 0), "values": MatRows(values, slice(None))}
+
+    def __len__(self) -> int:
+        return len(self.parts["sample_number"])
+
+    def __getitem__(self, part: str) -> MatRows:
+        return self.parts[part]
+
+
+def rows_of_mat_variable(variable: h5py.Dataset) -> np.ndarray:
+    """All of a variable, as MATLAB shows it. One without rows holds its dimensions instead."""
+    if "MATLAB_empty" in variable.attrs:
+        return np.empty(tuple(int(count) for count in variable[()]), dtype=np.uint8)
+    return variable[()].T
+
+
+def events_of_mat_slot(
+    slot_name: str, variables: dict[str, h5py.Dataset]
+) -> tuple[dict, np.ndarray]:
+    """The description and the records that a .bin file gives the same events. A mask's channels
+    are put back into 64-bit words."""
+    fields, columns = [], {}
+    for variable_name, variable in variables.items():
+        field_name = variable_name.removeprefix(f"{slot_name}_")
+        rows = rows_of_mat_variable(variable)
+        field = {"name": field_name, "count": rows.shape[1]}
+        if f"header.{field_name}" in HEADER_ONLY_EVENT_TYPE.names:
+            field["name"] = f"header.{field_name}"
+        if field_name == "channels" and variable.attrs["MATLAB_class"] == b"logical":
+            field["type"] = "channel_mask"
+            padded = np.zeros((rows.shape[0], math.ceil(rows.shape[1] / 64) * 64), dtype=np.uint8)
+            padded[:, : rows.shape[1]] = rows
+            rows = np.packbits(padded, axis=1, bitorder="little").view("<u8")
+        else:
+            field["type"] = variable.attrs["MATLAB_class"].decode()
+            if rows.shape[1] == 1:
+                rows = rows[:, 0]
+        fields.append(field)
+        columns[field["name"]] = rows
+    records = np.empty(
+        min(len(rows) for rows in columns.values()),
+        dtype=[(name, rows.dtype, rows.shape[1:]) for name, rows in columns.items()],
+    )
+    for name, rows in columns.items():
+        records[name] = rows[: len(records)]
+    return {"name": slot_name, "kind": "events", "fields": fields}, records
+
+
+def read_mat_recording(path: pathlib.Path) -> tuple[dict, dict[str, np.ndarray | MatSamples]]:
+    # Left open, since the samples are read from it later.
+    file = h5py.File(path)
+    # By their place in the file, which is the order of Capture's connections.
+    names = sorted(file, key=lambda name: h5py.h5o.get_info(file[name].id).addr)
+
+    slots, records, names_in_slots = [], {}, set()
+    for name in names:
+        parts = [name, f"{name}_sample_numbers", f"{name}_rate"]
+        if not all(part in file for part in parts):
+            continue
+        values, numbers, rate = (file[part] for part in parts)
+        channel_count = int(values[1]) if "MATLAB_empty" in values.attrs else values.shape[0]
+        slots.append(
+            {"name": name, "kind": "samples", "channels": channel_count, "rate": rate[0, 0]}
+        )
+        records[name] = MatSamples(numbers, values)
+        names_in_slots.update(parts)
+
+    event_variables: dict[str, dict[str, h5py.Dataset]] = {
+        name.removesuffix("_sample_number"): {}
+        for name in names
+        if name.endswith("_sample_number") and name not in names_in_slots
+    }
+    for name in names:
+        if name in names_in_slots:
+            continue
+        slot_names = [slot_name for slot_name in event_variables if name.startswith(f"{slot_name}_")]
+        if slot_names:
+            # The longest, for a slot whose name starts with another's.
+            event_variables[max(slot_names, key=len)][name] = file[name]
+        else:
+            print(f"{name}: not drawn, since the file gives it no sample number")
+    for slot_name, variables in event_variables.items():
+        slot, records[slot_name] = events_of_mat_slot(slot_name, variables)
+        slots.append(slot)
+    return {"slots": slots}, records
+
+
+def read_recording(
+    path: pathlib.Path,
+) -> tuple[dict, dict[str, np.ndarray | MatSamples]]:
+    """Returns the file's description and each slot's records, by the slot's name."""
+    if path.suffix.lower() == ".mat":
+        return read_mat_recording(path)
+    return read_bin_recording(path)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("recording", type=pathlib.Path)
@@ -144,7 +268,7 @@ def main() -> None:
     description, records = read_recording(arguments.recording)
     slots = description["slots"]
     for slot in slots:
-        print(f"slot {slot['name']}: {slot['kind']}, {records[slot['name']].size} records")
+        print(f"slot {slot['name']}: {slot['kind']}, {len(records[slot['name']])} records")
 
     sample_slots = [slot for slot in slots if slot["kind"] == "samples"]
     if arguments.samples is not None:
@@ -153,28 +277,33 @@ def main() -> None:
         raise SystemExit("no such sample slot in the recording")
     sample_slot = sample_slots[0]
     samples = records[sample_slot["name"]]
-    if samples.size == 0:
+    if len(samples) == 0:
         raise SystemExit(f"slot {sample_slot['name']} holds no samples")
     channel_count = sample_slot["channels"]
     rate = sample_slot["rate"]
 
     sample_numbers = samples["sample_number"]
     first_sample_number = int(sample_numbers[0])
-    # From the sample numbers, not from the position in the file, so lost samples leave a gap in
-    # the plot instead of shifting everything after them.
-    seconds = (sample_numbers - sample_numbers[0]) / rate
-    lost_sample_count = int(sample_numbers[-1]) - first_sample_number + 1 - sample_numbers.size
+    last_sample_number = int(sample_numbers[-1])
+    recorded_seconds = (last_sample_number - first_sample_number) / rate
+    lost_sample_count = last_sample_number - first_sample_number + 1 - len(samples)
     print(
-        f"{sample_slot['name']}: samples {first_sample_number} to {sample_numbers[-1]}, "
-        f"{seconds[-1]:.3f} s, {lost_sample_count} lost"
+        f"{sample_slot['name']}: samples {first_sample_number} to {last_sample_number}, "
+        f"{recorded_seconds:.3f} s, {lost_sample_count} lost"
     )
 
+    # From the sample numbers, not from the position in the file, so lost samples leave a gap in
+    # the plot instead of shifting everything after them.
     window_end = arguments.start + arguments.duration
-    is_shown = (seconds >= arguments.start) & (seconds < window_end)
-    if not is_shown.any():
-        raise SystemExit(f"nothing to plot: the recording is {seconds[-1]:.3f} s long")
-    shown_seconds = seconds[is_shown]
-    shown_values = samples["values"][is_shown]
+    first_shown, end_of_shown = (
+        bisect.bisect_left(sample_numbers, first_sample_number + math.ceil(second * rate))
+        for second in (arguments.start, window_end)
+    )
+    if first_shown >= end_of_shown:
+        raise SystemExit(f"nothing to plot: the recording is {recorded_seconds:.3f} s long")
+    shown_sample_numbers = sample_numbers[first_shown:end_of_shown].astype(np.int64)
+    shown_seconds = (shown_sample_numbers - first_sample_number) / rate
+    shown_values = samples["values"][first_shown:end_of_shown]
 
     panel_count = channel_count + (1 if arguments.mean_square else 0)
     figure, axes = plt.subplots(
@@ -231,7 +360,7 @@ def main() -> None:
 
     panels[-1].set_xlabel(f"time since sample {first_sample_number} (s)")
     figure.suptitle(
-        f"{arguments.recording.name}, slot {sample_slot['name']}: {sample_numbers.size} samples, "
+        f"{arguments.recording.name}, slot {sample_slot['name']}: {len(samples)} samples, "
         f"{lost_sample_count} lost, {channel_count} channels at {rate:g} Hz"
     )
     figure.tight_layout()

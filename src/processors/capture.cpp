@@ -7,33 +7,48 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #include "../core/engine.cpp"
+#include "../core/file_kinds.cpp"
+#include "../core/mat_file.cpp"
 
 // Capture: writes what all its connections bring, samples and events alike, into one file in the
-// run's directory. The file starts with one line of JSON that names each connection and says how
-// its records are laid out. Chunks follow, each a u32 for the connection, a u32 for the number of
-// records, then that many records of that connection. A sample's record is its number as a u64
-// and its channels' values in order as float32. An event's record is the event's bytes as they
-// are in memory, and the first line lists the event's fields, each with its name, type, place,
-// size and count, so a reader finds them without knowing the event's type. All little-endian.
-// Writing to a file can block, so it runs on a core that isn't realtime, behind rings.
+// run's directory. It gathers each connection's records and hands them to the file's type in
+// chunks. A sample's record is its number as a u64 and its channels' values in order as float32.
+// An event's record is the event's bytes as they are in memory. Writing to a file can block, so it
+// runs on a core that isn't realtime, behind rings.
+//
+// A .bin file starts with one line of JSON that names each connection and says how its records are
+// laid out; of an event, it lists the fields, each with its name, type, place, size and count, so
+// a reader finds them without knowing the event's type. Chunks follow, each a u32 for the
+// connection, a u32 for the number of records, then that many records of that connection. All
+// little-endian.
+//
+// In a .mat file, a connection of samples called signal gives the variables signal (samples ×
+// channels), signal_sample_numbers and signal_rate. A connection of events called spikes gives one
+// variable for each field, e.g. spikes_sample_number, with a row for each event; a channel mask
+// has a column for each channel.
 //
 // Capture also writes every record into a block of shared memory for the UI, in
-// /dev/shm/falcon/<pipeline>/<run>/<Capture's name>. The block starts with the file's first line,
-// whose format is falcon_shared_capture and whose every slot also gives count_offset,
+// /dev/shm/falcon/<pipeline>/<run>/<Capture's name>. The block starts with a .bin file's first
+// line, whose format is falcon_shared_capture and whose every slot also gives count_offset,
 // records_offset and ring_records. At count_offset lies a u64, the count of the slot's records
 // written so far; at records_offset, a ring of its ring_records latest records, record n at place
 // n modulo ring_records. Capture writes a record, then raises the count with release order, and
@@ -176,9 +191,256 @@ private:
     std::span<std::byte> bytes_;
 };
 
+// What a .mat file calls one field of a connection's events. A field of the header goes by its own
+// name, e.g. spikes_sample_number.
+[[nodiscard]] constexpr std::string mat_event_variable_name(std::string_view slot_name,
+                                                            std::string_view field_name) {
+    constexpr std::string_view header_prefix = "header.";
+    if (field_name.starts_with(header_prefix)) {
+        field_name.remove_prefix(header_prefix.size());
+    }
+    std::string name = std::string(slot_name) + "_" + std::string(field_name);
+    std::ranges::replace(name, '.', '_');
+    return name;
+}
+
+[[nodiscard]] constexpr std::string mat_sample_numbers_name(std::string_view slot_name) {
+    return std::string(slot_name) + "_sample_numbers";
+}
+
+[[nodiscard]] constexpr std::string mat_rate_name(std::string_view slot_name) {
+    return std::string(slot_name) + "_rate";
+}
+
+// Why a .mat file can't hold these connections under their names, or an empty text if it can.
+template <CapturableSlots Inputs>
+[[nodiscard]] consteval std::string mat_names_problem() {
+    std::vector<std::string> variable_names;
+    for (std::size_t slot_index = 0; slot_index < SLOT_NAMES<Inputs>.size(); ++slot_index) {
+        const CaptureSlotFormat& format = CaptureSlotFormatsOf<Inputs>::value[slot_index];
+        const std::string_view slot_name = SLOT_NAMES<Inputs>[slot_index].c_str();
+        if (format.is_sample_stream) {
+            variable_names.emplace_back(slot_name);
+            variable_names.push_back(mat_sample_numbers_name(slot_name));
+            variable_names.push_back(mat_rate_name(slot_name));
+        }
+        for (const EventField& field : format.fields) {
+            variable_names.push_back(mat_event_variable_name(slot_name, field.name));
+        }
+    }
+    for (const std::string& variable_name : variable_names) {
+        if (!is_matlab_variable_name(variable_name)) {
+            return "MATLAB takes no variable of this name, so rename its connection (a name "
+                   "starts with a letter and has at most 63 characters): " +
+                   variable_name;
+        }
+        if (std::ranges::count(variable_names, variable_name) > 1) {
+            return "two variables of the .mat file would have this name, so rename a connection: " +
+                   variable_name;
+        }
+    }
+    return {};
+}
+
+// A recording as Falcon's own .bin file. Its functions throw a std::runtime_error with the
+// system's reason when the file can't be written.
+class BinRecording {
+public:
+    // "x" makes fopen fail if the file exists, so a second Capture with the same file name can't
+    // overwrite the first's recording.
+    explicit BinRecording(const std::string& path) : file_(std::fopen(path.c_str(), "wbx")) {
+        if (file_ == nullptr) {
+            throw_system_reason();
+        }
+    }
+
+    void write_first_line(std::string_view line) { write(std::as_bytes(std::span(line))); }
+
+    void write_records(std::size_t slot_index, std::span<const std::byte> records,
+                       std::size_t record_count) {
+        const std::array<u32, 2> chunk_header{
+            static_cast<u32>(slot_index),
+            static_cast<u32>(record_count),
+        };
+        write(std::as_bytes(std::span(chunk_header)));
+        write(records);
+    }
+
+    void finish() {
+        if (std::fclose(file_.release()) != 0) {
+            throw_system_reason();
+        }
+    }
+
+private:
+    struct FileCloser {
+        void operator()(std::FILE* file) const noexcept { static_cast<void>(std::fclose(file)); }
+    };
+
+    std::unique_ptr<std::FILE, FileCloser> file_;
+
+    [[noreturn]] static void throw_system_reason() {
+        throw std::runtime_error(std::generic_category().message(errno));
+    }
+
+    void write(std::span<const std::byte> bytes) {
+        if (std::fwrite(bytes.data(), 1, bytes.size(), file_.get()) != bytes.size()) {
+            throw_system_reason();
+        }
+    }
+};
+
+// Rows that a .mat file keeps together, and how many of a connection's records are gathered before
+// they are written to it.
+inline constexpr std::size_t MAT_CHUNK_ROWS = 1024;
+
+// A recording as a .mat file. Its functions throw a std::runtime_error when the file can't be
+// written.
+class MatRecording {
+public:
+    MatRecording(const std::string& path, std::span<const CaptureSlotFormat> formats,
+                 std::span<const SlotName> slot_names)
+        : file_(path) {
+        for (std::size_t slot_index = 0; slot_index < formats.size(); ++slot_index) {
+            const CaptureSlotFormat& format = formats[slot_index];
+            const std::string slot_name = slot_names[slot_index].c_str();
+            MatSlot& slot = slots_.emplace_back();
+            slot.record_bytes = format.record_bytes;
+            if (format.is_sample_stream) {
+                const auto channels = static_cast<std::size_t>(format.channels);
+                add_variable(slot, mat_sample_numbers_name(slot_name),
+                             {
+                                 .name = "",
+                                 .type = FieldType::U64,
+                                 .offset = 0,
+                                 .bytes = sizeof(u64),
+                                 .count = 1,
+                             });
+                add_variable(slot, slot_name,
+                             {
+                                 .name = "",
+                                 .type = FieldType::F32,
+                                 .offset = sizeof(u64),
+                                 .bytes = channels * sizeof(float),
+                                 .count = channels,
+                             });
+                file_.add_number(mat_rate_name(slot_name), format.rate);
+            }
+            for (const EventField& field : format.fields) {
+                add_variable(slot, mat_event_variable_name(slot_name, field.name), field);
+            }
+        }
+        // So that a run killed in its first second leaves a file that opens.
+        file_.flush();
+    }
+
+    void write_records(std::size_t slot_index, std::span<const std::byte> records,
+                       std::size_t record_count) {
+        const MatSlot& slot = slots_[slot_index];
+        for (const MatVariable& variable : slot.variables) {
+            rows_.clear();
+            for (std::size_t record_index = 0; record_index < record_count; ++record_index) {
+                append_row(variable.field, records.subspan((record_index * slot.record_bytes) +
+                                                               variable.field.offset,
+                                                           variable.field.bytes));
+            }
+            variable.matrix->append_rows(rows_);
+        }
+    }
+
+    void flush() { file_.flush(); }
+    void finish() { file_.finish(); }
+
+private:
+    // One variable of the file and where a record holds its row.
+    struct MatVariable {
+        EventField field;
+        MatMatrix* matrix;
+    };
+
+    struct MatSlot {
+        std::size_t record_bytes = 0;
+        std::vector<MatVariable> variables;
+    };
+
+    MatFile file_;
+    std::vector<MatSlot> slots_;
+    std::vector<std::byte> rows_;
+
+    void add_variable(MatSlot& slot, std::string name, const EventField& field) {
+        MatMatrix& matrix = file_.add_matrix({
+            .name = std::move(name),
+            .type = mat_type_of(field.type),
+            .columns = field.count,
+            .rows_per_chunk = MAT_CHUNK_ROWS,
+        });
+        slot.variables.push_back({.field = field, .matrix = &matrix});
+    }
+
+    [[nodiscard]] static MatType mat_type_of(FieldType type) {
+        switch (type) {
+            case FieldType::Bool:
+            case FieldType::ChannelMask:
+                return MatType::Logical;
+            case FieldType::U8:
+                return MatType::U8;
+            case FieldType::U16:
+                return MatType::U16;
+            case FieldType::U32:
+                return MatType::U32;
+            case FieldType::U64:
+                return MatType::U64;
+            case FieldType::I8:
+                return MatType::I8;
+            case FieldType::I16:
+                return MatType::I16;
+            case FieldType::I32:
+                return MatType::I32;
+            case FieldType::I64:
+                return MatType::I64;
+            case FieldType::F32:
+                return MatType::F32;
+            case FieldType::F64:
+                return MatType::F64;
+        }
+        std::unreachable();
+    }
+
+    void append_row(const EventField& field, std::span<const std::byte> value) {
+        if (field.type != FieldType::ChannelMask) {
+            rows_.insert(rows_.end(), value.begin(), value.end());
+            return;
+        }
+        // Channel n is bit n modulo 64 of the mask's 64-bit word n / 64.
+        constexpr std::size_t word_bits = 64;
+        for (std::size_t channel = 0; channel < field.count; ++channel) {
+            u64 word = 0;
+            std::memcpy(&word, &value[channel / word_bits * sizeof(word)], sizeof(word));
+            rows_.push_back(static_cast<std::byte>((word >> (channel % word_bits)) & 1U));
+        }
+    }
+};
+
+enum class FileType : std::uint8_t { Bin, Mat };
+
+// The ending that a file's type gives its name.
+[[nodiscard]] constexpr std::string_view file_ending_of(FileType file_type) {
+    switch (file_type) {
+        case FileType::Bin:
+            return ".bin";
+        case FileType::Mat:
+            return ".mat";
+    }
+    std::unreachable();
+}
+
 struct CaptureOptions {
-    /// The name of the file, in the run's directory. A name only, without a folder.
-    Str file_name = "recording.bin";
+    /// The name of the file, in the run's directory. A name only, without a folder and without an
+    /// ending such as .mat, which the file's type adds.
+    Str file_name = "recording";
+    /// The kind of file to write. Mat is a .mat file for MATLAB, which Python also reads, with
+    /// h5py. Bin is Falcon's own format.
+    FileType file_type = FileType::Bin;
 };
 
 /// Writes everything its connections bring, samples and events alike, into one file in the run's
@@ -187,10 +449,15 @@ struct CaptureOptions {
 template <CapturableSlots Inputs, CaptureOptions options = CaptureOptions{}>
 struct Capture {
     static constexpr std::size_t slot_count = SLOT_NAMES<Inputs>.size();
+    static constexpr bool is_mat = options.file_type == FileType::Mat;
 
     static_assert(slot_count > 0, "Capture needs at least one connection");
     static_assert(is_file_name(options.file_name),
                   "file_name is a name inside the run's directory, without a /");
+    static_assert(!is_of_file_kind(options.file_name.c_str(), file_ending_of(FileType::Bin)) &&
+                      !is_of_file_kind(options.file_name.c_str(), file_ending_of(FileType::Mat)),
+                  "file_name is written without its ending, which file_type adds");
+    static_assert(!is_mat || mat_names_problem<Inputs>().empty(), mat_names_problem<Inputs>());
 
     struct Connections {
         /// Whatever is to be recorded: any number of connections, each bringing samples or events.
@@ -203,15 +470,20 @@ struct Capture {
           shared_block_(processor_name, shared_memory_path(processor_name),
                         shared_layout_.total_bytes) {
         for (std::size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
-            const CaptureSlotFormat& format = slot_formats[slot_index];
-            slots_[slot_index].staged_records.resize(format.chunk_records * format.record_bytes);
+            slots_[slot_index].staged_records.resize(staged_capacity(slot_index) *
+                                                     slot_formats[slot_index].record_bytes);
         }
         path_ = (run_directory() / options.file_name.c_str()).string();
-        file_ = create_file(name, path_);
-        const std::string file_line = description({});
-        if (std::fwrite(file_line.data(), 1, file_line.size(), file_.get()) != file_line.size()) {
-            fail(name, "can't write to {}: {}", path_.c_str(),
-                 std::system_category().message(errno).c_str());
+        path_ += file_ending_of(options.file_type);
+        try {
+            if constexpr (is_mat) {
+                recording_ = std::make_unique<Recording>(path_, slot_formats, SLOT_NAMES<Inputs>);
+            } else {
+                recording_ = std::make_unique<Recording>(path_);
+                recording_->write_first_line(description({}));
+            }
+        } catch (const std::exception& error) {
+            fail(name, "can't create {}: {}", path_.c_str(), error.what());
         }
         const std::string shared_line = description(shared_layout_.rings);
         if (shared_line.size() > shared_layout_.rings[0].count_offset) {
@@ -224,12 +496,20 @@ struct Capture {
     // A destructor must not throw, so a failure to write the last records is warned.
     ~Capture() {
         bool is_complete = true;
+        const auto attempt = [this, &is_complete](const auto& write) {
+            try {
+                write();
+            } catch (const std::exception& error) {
+                is_complete = false;
+                warn(name, "can't finish writing {}, which may lack its last records: {}",
+                     path_.c_str(), error.what());
+            }
+        };
         for (std::size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
-            is_complete = write_chunk(slot_index) && is_complete;
+            attempt([this, slot_index] { write_chunk(slot_index); });
         }
-        is_complete = std::fclose(file_.release()) == 0 && is_complete;
+        attempt([this] { recording_->finish(); });
         if (!is_complete) {
-            warn(name, "can't finish writing {}, which may lack its last records", path_.c_str());
             return;
         }
         for (std::size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
@@ -251,12 +531,16 @@ struct Capture {
             stage(slot_index, input);
             ++slot_index;
         }
+        if constexpr (is_mat) {
+            flush_if_due();
+        }
     }
 
 private:
-    struct FileCloser {
-        void operator()(std::FILE* file) const noexcept { static_cast<void>(std::fclose(file)); }
-    };
+    using Recording = std::conditional_t<is_mat, MatRecording, BinRecording>;
+
+    // A killed run keeps what its .mat file held at the last flush.
+    static constexpr std::chrono::seconds mat_flush_period{1};
 
     // The records of one connection that wait to be written as its next chunk.
     struct StagedSlot {
@@ -281,7 +565,8 @@ private:
 
     std::array<StagedSlot, slot_count> slots_;
     std::string path_;
-    std::unique_ptr<std::FILE, FileCloser> file_;
+    std::unique_ptr<Recording> recording_;
+    std::chrono::steady_clock::time_point last_flush_time_;
     // Before shared_block_, whose size it gives.
     const SharedLayout shared_layout_ = lay_out_shared_block();
     SharedMemoryBlock shared_block_;
@@ -307,19 +592,12 @@ private:
         return layout;
     }
 
-    // "x" makes fopen fail if the file exists, so a second Capture with the same file name can't
-    // overwrite the first's recording.
-    [[nodiscard]] static std::unique_ptr<std::FILE, FileCloser> create_file(
-        ProcessorName processor_name, const std::string& path) {
-        std::FILE* const file = std::fopen(path.c_str(), "wbx");
-        if (file == nullptr) {
-            fail(processor_name, "can't create {}: {}", path.c_str(),
-                 std::system_category().message(errno).c_str());
-        }
-        return std::unique_ptr<std::FILE, FileCloser>(file);
+    // How many records of a connection are gathered, at most, before they are written.
+    [[nodiscard]] static constexpr std::size_t staged_capacity(std::size_t slot_index) {
+        return is_mat ? MAT_CHUNK_ROWS : slot_formats[slot_index].chunk_records;
     }
 
-    // The file's first line, without rings, or the shared block's, with them. A slot's name goes
+    // A .bin file's first line, without rings, or the shared block's, with them. A slot's name goes
     // into the JSON as it is: a SlotName holds nothing JSON would escape. An offset is padded with
     // spaces to the width of the largest u64, so that the line's length doesn't depend on the
     // offsets, which depend on it.
@@ -403,7 +681,11 @@ private:
             std::memcpy(next_record(slot_index), &event, sizeof(EventType));
             finish_record(slot_index);
         }
-        write_chunk_or_fail(slot_index);
+        // Into a .mat file, rows go many at a time (see flush_if_due()): each write of a few costs
+        // far more than theirs alone.
+        if constexpr (!is_mat) {
+            write_chunk_or_fail(slot_index);
+        }
     }
 
     [[nodiscard]] std::byte* next_record(std::size_t slot_index) {
@@ -416,7 +698,7 @@ private:
         StagedSlot& slot = slots_[slot_index];
         ++slot.staged_count;
         ++slot.recorded_count;
-        if (slot.staged_count == slot_formats[slot_index].chunk_records) {
+        if (slot.staged_count == staged_capacity(slot_index)) {
             write_chunk_or_fail(slot_index);
         }
     }
@@ -435,28 +717,44 @@ private:
             .store(count + 1, std::memory_order_release);
     }
 
-    // Writes a connection's waiting records as one chunk, if it has any. Returns whether the
-    // write succeeded.
-    [[nodiscard]] bool write_chunk(std::size_t slot_index) {
+    // Writes a connection's waiting records as one chunk, if it has any.
+    void write_chunk(std::size_t slot_index) {
         StagedSlot& slot = slots_[slot_index];
         if (slot.staged_count == 0) {
-            return true;
+            return;
         }
-        const std::array<u32, 2> chunk_header{
-            static_cast<u32>(slot_index),
-            static_cast<u32>(slot.staged_count),
-        };
-        const std::size_t byte_count = slot.staged_count * slot_formats[slot_index].record_bytes;
-        slot.staged_count = 0;
-        return std::fwrite(chunk_header.data(), sizeof(u32), chunk_header.size(), file_.get()) ==
-                   chunk_header.size() &&
-               std::fwrite(slot.staged_records.data(), 1, byte_count, file_.get()) == byte_count;
+        const std::size_t record_count = std::exchange(slot.staged_count, 0);
+        recording_->write_records(slot_index,
+                                  std::span(slot.staged_records)
+                                      .first(record_count * slot_formats[slot_index].record_bytes),
+                                  record_count);
     }
 
     void write_chunk_or_fail(std::size_t slot_index) {
-        if (!write_chunk(slot_index)) {
-            fail(name, "can't write to {}: {}", path_.c_str(),
-                 std::system_category().message(errno).c_str());
+        try {
+            write_chunk(slot_index);
+        } catch (const std::exception& error) {
+            fail(name, "can't write to {}: {}", path_.c_str(), error.what());
+        }
+    }
+
+    // Writes the waiting events, and not the waiting samples: a .mat file's chunk of samples is
+    // written whole, once, when it is full.
+    void flush_if_due() {
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        if (now - last_flush_time_ < mat_flush_period) {
+            return;
+        }
+        last_flush_time_ = now;
+        for (std::size_t slot_index = 0; slot_index < slot_count; ++slot_index) {
+            if (!slot_formats[slot_index].is_sample_stream) {
+                write_chunk_or_fail(slot_index);
+            }
+        }
+        try {
+            recording_->flush();
+        } catch (const std::exception& error) {
+            fail(name, "can't write to {}: {}", path_.c_str(), error.what());
         }
     }
 };

@@ -65,7 +65,7 @@ void core5() {
 void core8() {
     Capture<Slots<Slot<"signal_generator_output", SampleBuffer<DeviceStream>>,
                   Slot<"neuralynx_input_output", SampleBuffer<InputStream>>>,
-            {.file_name = "neuralynx_loopback.bin"}>
+            {.file_name = "neuralynx_loopback"}>
         capture{"capture"};
 
     while (next_pass()) {

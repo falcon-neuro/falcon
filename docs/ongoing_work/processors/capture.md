@@ -1,0 +1,28 @@
+# Capture
+The file types Capture can write. The processor itself is under **Capture** in [engine.md](../engine.md), what it shows in [ephys_viewer.md](../ephys_viewer.md).
+
+## File types
+Decided by the user on 16 December 2026, so that a scientist can open a recording with the tools they know:
+- **Two options**: `file_name`, given without an ending (`recording`, the default), and `file_type`, which adds it: `FileType::Bin` or `FileType::Mat`, and `npy` once it exists. `bin` is Falcon's own format (see **One file that describes itself** in engine.md). A name that ends in `.bin` or `.mat` doesn't compile, so there is never a `recording.bin.mat`.
+- **`mat` comes first.**
+- **`mat` is MATLAB's version 7.3**, an HDF5 file, written with the HDF5 library, which Debian has as a package (`libhdf5-dev`). MATLAB can load a part of it (`matfile`); Python reads it with `h5py`, not with SciPy's `loadmat`. Not version 5 (MATLAB's `-v6` and `-v7`), which needs no library but holds at most 2 GB in a variable: 9 minutes of 32 channels at 30 kHz in float32, 46 s of 384.
+- **The `.mat` is written during the run**, by Capture itself, so there is no wait after the run and no second file. Every pipeline with a Capture is therefore compiled and linked with HDF5, which the user's machine needs too (see [release.md](../release.md)). Not chosen: recording `bin` and converting it after the run, which a killed run can't harm, but which takes twice the disk space and a wait as long as copying the file.
+- **A huge recording opens without filling the memory**: a must, for every file type. For `mat`, reading a part from the disk is enough (`matfile` in MATLAB, `h5py` in Python). A true memory map (`memmapfile`, `numpy.memmap`) isn't asked of it: that needs a signal's values in one unbroken block, and HDF5 lets a dataset grow during the run only in chunks spread over the file.
+- **In the `.mat`, each connection has variables of its own**, which follows from that must. A signal has e.g. `filtered_signal` (samples × channels, single), `filtered_signal_sample_numbers` and `filtered_signal_rate`; events have one variable per field, e.g. `spikes_sample_number` and `spikes_channels` (events × channels, logical). Not a struct per connection (`filtered_signal.values`), though tidier: `matfile` loads a part of a variable, but only the whole of a struct's field.
+- **Chosen by the agent, to change if wrong:**
+  - `bin` stays the default type.
+  - The `.mat` is flushed once a second, so a killed run loses at most about its last second. Events are written at that moment too, or sooner when 1024 of them wait, since writing a few rows costs far more than the rows alone.
+  - An event's variable is called after its connection and its field, e.g. `spikes_sample_number`, without the word `header`.
+  - A `.mat` whose variables' names clash (a connection `signal` and another `signal_rate`), or that MATLAB refuses (a first character that isn't a letter, more than 63 characters, a word of its language), doesn't compile, and the message names the variable.
+
+## Where it stands
+The steps, one at a time:
+1. **Done on 16 December 2026: a writer of `.mat` files on its own**, apart from Capture: `src/core/mat_file.cpp`, matrices that grow by rows, and single numbers. Its test is `uv run src/tests/mat_file/run.py`, after a build: a C++ program writes files with the writer and `h5py` reads them. It checks every type's values, MATLAB's header and classes, a variable without rows (which MATLAB marks in a way of its own), that an existing file is refused unchanged, that a program killed long after its last flush leaves a file that opens and holds what was flushed, and that a refused write tells the system's reason. Its files stay in `build/mat_file_test_files/`; `finished.mat` is the one to open in MATLAB, which the user did on another machine that day: it opens. It holds made-up numbers, nothing worth plotting.
+2. **Done on 16 December 2026: Capture's options, and Capture writing `mat` through that writer** (`MatRecording` in `src/processors/capture.cpp`). Checked on the user's own run of that day, 15 s of a Neuralynx recording with its filtered signal and an event per second: the 488,827 samples equal the `.ncs` file's, bit for bit, none lost, and every event sits on a recorded sample. Not tried: a channel mask (spikes) written by Capture, many channels, and how long a flush holds up Capture's core.
+3. **Done on 16 December 2026: `src/tests/plot_recording.py` plots a `.mat` too**, and `check_spike_recording.py` checks one. Of a `.mat`, only the samples to plot are read, so a recording larger than the memory can be plotted; a `.bin` is still read whole. Checked: the user's recording of that day; an old `.bin` plots as before, to the byte; and the same recording rewritten as a `.mat` by a script, with 70 channels and their spikes, gives the same samples, spikes and channels.
+4. Capture's page on the website, which still describes `recording.bin` as the default name and `.bin` as the only file. The pipeline designer offers the type by itself, as it does any option with a fixed list of values.
+
+## Open questions
+To raise one at a time, in this order:
+- **`npy` holds one array per file**: one file for each connection, or `.npz`, which holds several arrays but which NumPy can't memory-map.
+- **How fast one channel reads**: the writer keeps all channels of 1024 samples together, so reading one channel also reads all the others from the disk, e.g. 2.8 GB for a minute of 384 channels. Keeping fewer channels together reads one channel faster and makes the file's index larger. Invisible to whoever opens the file, so it can change later.

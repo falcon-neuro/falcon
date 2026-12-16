@@ -96,7 +96,7 @@ void core8() {
     Capture<Slots<Slot<"filtered_signal", SampleBuffer<RippleTestStream>>,
                   Slot<"ripples", EventBuffer<Ripple, 1>>,
                   Slot<"lockout_changes", EventBuffer<LockoutChange, 2>>>,
-            {.file_name = "ripple_detector.bin"}>
+            {.file_name = "ripple_detector"}>
         capture{"capture"};
 
     while (next_pass()) {
