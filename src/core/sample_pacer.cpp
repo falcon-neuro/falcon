@@ -12,6 +12,9 @@
 // adapts: it lasts the minimum plus the worst recent wake-up delay, so after a late wake-up the
 // input sleeps less for a while, and stops sleeping if wake-ups take a whole period. Its sleep
 // holds back every other processor on the core, so its processor derives from NeedsItsOwnCore.
+//
+// Not for an input that reads a real acquisition system: that system's own clock sets when each
+// sample arrives, and pacing by this computer's clock would drift away from it.
 class SamplePacer {
 public:
     // Built on the core's own thread, as its processor is, so it sets that thread's timer slack:
