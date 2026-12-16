@@ -676,6 +676,14 @@ inline void set_header_value(PipelineHeader& header, std::string_view line) {
 [[nodiscard]] inline std::string held_value_of(const OptionDescription& option,
                                                std::string_view written_value, std::size_t line) {
     std::string value = on_one_line_plainly(written_value);
+    // The designer writes a string option's value back in quotes, which would turn a constant's
+    // name into a text.
+    if (is_string_option(option) && !text_of_string_literal(value).has_value()) {
+        throw PipelineRefusal(std::format(
+            "Falcon UI only reads text written directly in double quotes, and {} is set "
+            "to {} without double quotes (pipeline.cpp, line {})",
+            option.name, value, line));
+    }
     if (!is_list_option(option)) {
         return value;
     }

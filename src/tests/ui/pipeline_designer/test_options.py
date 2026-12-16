@@ -97,7 +97,7 @@ def test_text_option_holds_what_is_typed():
         benchmark = designer.add_processor("LatencyBenchmark", core=0)
         assert option_of(designer, benchmark, "file_name") == '"latency_benchmark.csv"'
         designer.click(f"block/{benchmark}/handle")
-        replace_input(designer, "file_name", '"first run.csv"')
+        replace_input(designer, "file_name", "first run.csv")
         assert option_of(designer, benchmark, "file_name") == '"first run.csv"'
 
 
@@ -127,10 +127,49 @@ def test_text_option_follows_each_character_typed():
     with Designer() as designer:
         benchmark = designer.add_processor("LatencyBenchmark", core=0)
         designer.click(f"block/{benchmark}/handle")
-        type_into_input(designer, "file_name", '"a')
-        assert option_of(designer, benchmark, "file_name") == '"a'
-        designer.type_text('.csv"')
+        type_into_input(designer, "file_name", "a")
+        assert option_of(designer, benchmark, "file_name") == '"a"'
+        designer.type_text(".csv")
         assert option_of(designer, benchmark, "file_name") == '"a.csv"'
+
+
+def test_text_option_shows_its_text_without_the_quotes():
+    with Designer() as designer:
+        benchmark = designer.add_processor("LatencyBenchmark", core=0)
+        designer.click(f"block/{benchmark}/handle")
+        designer.click("options_panel/input/file_name", across=0.25)
+        # Were the closing quote in the field, what is typed at its end would come after it.
+        designer.key("End")
+        designer.type_text(".old")
+        assert option_of(designer, benchmark, "file_name") == '"latency_benchmark.csv.old"'
+        designer.key("Home")
+        designer.type_text("my_")
+        assert option_of(designer, benchmark, "file_name") == '"my_latency_benchmark.csv.old"'
+
+
+def test_text_option_left_empty_is_an_empty_text():
+    with Designer() as designer:
+        benchmark = designer.add_processor("LatencyBenchmark", core=0)
+        designer.click(f"block/{benchmark}/handle")
+        designer.click("options_panel/input/file_name", across=0.25)
+        designer.key("Ctrl+A")
+        designer.key("Delete")
+        assert option_of(designer, benchmark, "file_name") == '""'
+
+
+def test_quotes_and_backslashes_typed_into_a_text_option_are_part_of_its_text():
+    with Designer() as designer:
+        benchmark = designer.add_processor("LatencyBenchmark", core=0)
+        designer.click(f"block/{benchmark}/handle")
+        replace_input(designer, "file_name", 'C:\\data')
+        assert option_of(designer, benchmark, "file_name") == '"C:\\\\data"'
+        replace_input(designer, "file_name", 'say "hi"')
+        assert option_of(designer, benchmark, "file_name") == '"say \\"hi\\""'
+        # The field shows them plain, so what is added to them doubles no backslash.
+        designer.click("options_panel/input/file_name", across=0.25)
+        designer.key("End")
+        designer.type_text("!")
+        assert option_of(designer, benchmark, "file_name") == '"say \\"hi\\"!"'
 
 
 def test_number_typed_is_kept_when_the_box_is_left():

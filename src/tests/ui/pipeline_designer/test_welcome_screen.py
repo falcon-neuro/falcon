@@ -265,6 +265,25 @@ def test_pipeline_that_cannot_be_read_says_why_and_is_not_opened():
             assert designer.state()["screen"] == "explorer"
 
 
+def test_text_option_without_double_quotes_is_refused():
+    repository = Path(__file__).resolve().parents[4]
+    body = (repository / "src" / "pipelines" / "file_streamer_pipeline.cpp").read_text()
+    in_quotes = '.file_path = "recording.ncs"'
+    assert in_quotes in body
+    with tempfile.TemporaryDirectory() as home:
+        write_pipeline(home, "in_quotes", "In quotes", body=body)
+        directory = write_pipeline(home, "constant", "Constant",
+                                   body=body.replace(in_quotes, ".file_path = data_file"))
+        lines = (directory / "pipeline.cpp").read_text().splitlines()
+        line = next(number for number, text in enumerate(lines, start=1) if "data_file" in text)
+        with welcome_screen(home) as designer:
+            constant, quoted = listed(state_once_searched(designer))
+            assert quoted["problem"] == ""
+            assert constant["problem"] == (
+                "Falcon UI only reads text written directly in double quotes, and file_path is set "
+                f"to data_file without double quotes (pipeline.cpp, line {line})")
+
+
 def test_window_title_names_the_open_pipeline_and_the_app_alone_on_the_welcome_screen():
     with tempfile.TemporaryDirectory() as home:
         write_pipeline(home, "memory", "Memory impairment")

@@ -343,6 +343,11 @@ inline constexpr std::string_view OUTPUT_STREAM_PARAMETER_NAME = "OutputStreamIn
     return type.starts_with("FilePath<");
 }
 
+[[nodiscard]] inline bool is_string_option(const OptionDescription& option) {
+    const std::string_view type = option.type;
+    return type == "Str" || type == "DirectoryPath" || is_file_path_type(type);
+}
+
 // Whether the elements of a list option are braced lists themselves, as a struct's are. They
 // aren't where an element is a number, a yes or no, or a text.
 [[nodiscard]] inline bool has_braced_elements(const OptionDescription& option) {

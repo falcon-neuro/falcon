@@ -291,13 +291,15 @@ def test_error_of_the_compiler_is_a_problem_in_the_processor_s_own_words():
 def test_error_on_a_line_of_pipeline_cpp_is_a_problem_of_that_line_s_processor():
     with Designer() as designer:
         generator = designer.add_processor("SignalGenerator", core=0)
-        capture = designer.add_processor("Capture", core=1)
-        designer.connect((generator, "output"), (capture, "inputs"))
-        # A file's name typed without its quotes is no text for the compiler.
-        designer.click(f"block/{capture}/handle")
-        designer.click("options_panel/input/file_name", across=0.25)
+        fir_filter = designer.add_processor("FirFilter", core=1)
+        capture = designer.add_processor("Capture", core=2)
+        designer.connect((generator, "output"), (fir_filter, "input"))
+        designer.connect((fir_filter, "output"), (capture, "inputs"))
+        # A name that nothing in pipeline.cpp has.
+        designer.click(f"block/{fir_filter}/handle")
+        designer.click("options_panel/input/taps", across=0.25)
         designer.key("Ctrl+A")
-        designer.type_text("recording.bin")
+        designer.type_text("{unknown_tap}")
         designer.key("Enter")
         designer.click("top_bar/compile")
         state = wait_for_the_build(designer)
@@ -305,6 +307,6 @@ def test_error_on_a_line_of_pipeline_cpp_is_a_problem_of_that_line_s_processor()
         problem = next(problem for problem in state["problems"]
                        if "was not declared in this scope" in problem["title"])
         assert problem["place"].startswith("pipeline.cpp, line ")
-        assert problem["processor"] == capture
-        assert all(problem["processor"] in (capture, "") for problem in state["problems"])
+        assert problem["processor"] == fir_filter
+        assert all(problem["processor"] in (fir_filter, "") for problem in state["problems"])
         assert all(problem["processor"] != generator for problem in state["problems"])

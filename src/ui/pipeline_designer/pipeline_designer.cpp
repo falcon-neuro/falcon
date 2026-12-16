@@ -2318,7 +2318,8 @@ private:
 
     // A text field that edits a string of any length: ImGui asks through the callback for a
     // larger buffer when the text outgrows the string's.
-    static void render_text_field(const char* label, std::string& text) {
+    // Returns whether its text was changed.
+    static bool render_text_field(const char* label, std::string& text) {
         const auto grow_buffer = [](ImGuiInputTextCallbackData* data) -> int {
             if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
                 auto* edited_text = static_cast<std::string*>(data->UserData);
@@ -2327,9 +2328,23 @@ private:
             }
             return 0;
         };
-        ImGui::InputText(label, text.data(), text.capacity() + 1,
-                         ImGuiInputTextFlags_CallbackResize, grow_buffer, &text);
+        const bool is_changed =
+            ImGui::InputText(label, text.data(), text.capacity() + 1,
+                             ImGuiInputTextFlags_CallbackResize, grow_buffer, &text);
         draw_last_item_as_sunken();
+        return is_changed;
+    }
+
+    // A text field for a string option, whose value pipeline.cpp holds in quotes with escapes:
+    // the field shows the plain text. A default that a processor's source writes as a constant's
+    // name is shown as written, since putting it in quotes would change what it means.
+    static void render_string_field(std::string& value) {
+        std::optional<std::string> text = text_of_string_literal(value);
+        if (!text.has_value()) {
+            render_text_field("##value", value);
+        } else if (render_text_field("##value", *text)) {
+            value = string_literal_of(*text);
+        }
     }
 
     [[nodiscard]] static bool is_decimal_option(const OptionDescription& option) {
@@ -2431,6 +2446,10 @@ private:
         if (const std::optional<PickedKind> kind = picked_kind_of(option)) {
             return render_path_field(option, value, *kind);
         }
+        if (std::string_view(option.type) == "Str") {
+            render_string_field(value);
+            return false;
+        }
         render_text_field("##value", value);
         return false;
     }
@@ -2457,7 +2476,7 @@ private:
         const float field_width = ImGui::CalcItemWidth() - key_width - gap;
         ImGui::BeginGroup();
         ImGui::SetNextItemWidth(std::max(1.0f, field_width));
-        render_text_field("##value", value);
+        render_string_field(value);
         ImGui::SameLine(0.0f, gap);
         const bool is_clicked = instrument_key(key_label);
         name_last_item_for_ui_driver({"options_panel", "pick", option.name});
