@@ -18,6 +18,7 @@
 #include <vector>
 #include "../core/engine.cpp"
 #include "../core/misc.cpp"
+#include "../core/ncs_header.cpp"
 #include "../core/sample_pacer.cpp"
 
 // FileStreamer: plays a recording from a file as a stream at the stream's rate, so that a pipeline
@@ -64,10 +65,10 @@ public:
             fail(processor_name, "can't open {}: {}", options.file_path.c_str(),
                  std::generic_category().message(errno).c_str());
         }
-        std::string header(header_bytes, '\0');
-        if (std::fread(header.data(), 1, header_bytes, file.get()) != header_bytes) {
+        std::string header(NCS_HEADER_BYTES, '\0');
+        if (std::fread(header.data(), 1, NCS_HEADER_BYTES, file.get()) != NCS_HEADER_BYTES) {
             fail(processor_name, "{} is shorter than a .ncs file's header of {} bytes",
-                 options.file_path.c_str(), header_bytes);
+                 options.file_path.c_str(), NCS_HEADER_BYTES);
         }
         header.resize(std::min(header.find('\0'), header.size()));
         check_header(processor_name, header);
@@ -121,7 +122,6 @@ public:
     }
 
 private:
-    static constexpr std::size_t header_bytes = 16384;
     static constexpr std::size_t timestamp_offset = 0;
     static constexpr std::size_t sampling_rate_offset = 12;
     static constexpr std::size_t valid_sample_count_offset = 16;
@@ -148,45 +148,6 @@ private:
     double header_sampling_rate_ = std::numeric_limits<double>::quiet_NaN();
     bool has_warned_about_record_rate_ = false;
 
-    // The value of a header line "-Key value", or an empty view for a key the header doesn't give.
-    [[nodiscard]] static std::string_view header_value(std::string_view header,
-                                                       std::string_view key) {
-        std::size_t line_start = 0;
-        while (line_start < header.size()) {
-            std::size_t line_end = header.find('\n', line_start);
-            if (line_end == std::string_view::npos) {
-                line_end = header.size();
-            }
-            std::string_view line = header.substr(line_start, line_end - line_start);
-            line_start = line_end + 1;
-            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
-                line.remove_suffix(1);
-            }
-            if (!line.starts_with(key) || line.size() == key.size() ||
-                (line[key.size()] != ' ' && line[key.size()] != '\t')) {
-                continue;
-            }
-            std::string_view value = line.substr(key.size());
-            while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) {
-                value.remove_prefix(1);
-            }
-            return value;
-        }
-        return {};
-    }
-
-    // A header's number, or NaN for one it doesn't give or that isn't a number.
-    [[nodiscard]] static double header_number(std::string_view header, std::string_view key) {
-        const std::string_view text = header_value(header, key);
-        double value = std::numeric_limits<double>::quiet_NaN();
-        const std::from_chars_result result =
-            std::from_chars(text.data(), text.data() + text.size(), value);
-        if (text.empty() || result.ec != std::errc{} || result.ptr != text.data() + text.size()) {
-            return std::numeric_limits<double>::quiet_NaN();
-        }
-        return value;
-    }
-
     // Whether a header's number and a compiled option are the same value. Relative, so that one
     // written out to fewer digits still matches.
     [[nodiscard]] static bool is_same_value(double file_value, double option_value) {
@@ -196,11 +157,11 @@ private:
     }
 
     void check_header(ProcessorName processor_name, std::string_view header) {
-        if (!header.starts_with("######## Neuralynx Data File Header")) {
+        if (!is_ncs_header(header)) {
             fail(processor_name, "{} doesn't start with a Neuralynx file's header",
                  options.file_path.c_str());
         }
-        header_sampling_rate_ = header_number(header, "-SamplingFrequency");
+        header_sampling_rate_ = ncs_header_number(header, "-SamplingFrequency");
         if (std::isnan(header_sampling_rate_)) {
             warn(processor_name,
                  "the file's header gives no -SamplingFrequency to compare with the sampling rate "
@@ -212,7 +173,7 @@ private:
                  "file plays at",
                  header_sampling_rate_, options.sampling_rate);
         }
-        const double header_ad_bit_volts = header_number(header, "-ADBitVolts");
+        const double header_ad_bit_volts = ncs_header_number(header, "-ADBitVolts");
         if (std::isnan(header_ad_bit_volts)) {
             warn(processor_name,
                  "the file's header gives no -ADBitVolts to compare with the ad_bit_volts set, {}",
@@ -223,7 +184,7 @@ private:
                  "values are scaled by",
                  header_ad_bit_volts, options.ad_bit_volts);
         }
-        if (header_value(header, "-InputInverted") == "True") {
+        if (ncs_header_value(header, "-InputInverted") == "True") {
             log(processor_name,
                 "the file's header says -InputInverted True; its values are played as the file "
                 "holds them");
@@ -238,7 +199,7 @@ private:
             fail(processor_name, "can't find the size of {}: {}", options.file_path.c_str(),
                  error.message().c_str());
         }
-        const std::uintmax_t data_bytes = file_bytes - header_bytes;
+        const std::uintmax_t data_bytes = file_bytes - NCS_HEADER_BYTES;
         const std::size_t record_count = data_bytes / record_bytes;
         if (data_bytes % record_bytes != 0) {
             warn(processor_name, "{} ends in {} bytes that make no whole record, left out",

@@ -423,8 +423,11 @@ private:
         if (entry.is_folder) {
             return {.folder_to_enter = listing.folder / entry.name, .file_to_open = std::nullopt};
         }
+        // The first click of a double click may have gone into this folder, and then says nothing
+        // of the file that came under the mouse.
+        const bool is_already_picked = entry.name == picked_name_;
         picked_name_ = entry.name;
-        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        if (is_already_picked && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             return {.folder_to_enter = std::nullopt, .file_to_open = listing.folder / entry.name};
         }
         return {};

@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -12,12 +13,15 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <future>
 #include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -35,6 +39,7 @@
 #include "../ui_driver/ui_driver_targets.cpp"
 #include "all_processors.cpp"
 #include "build_problems.cpp"
+#include "core/file_headers.cpp"
 #include "core_layout.cpp"
 #include "cpu_cores.cpp"
 #include "designer_state_json.cpp"
@@ -134,6 +139,7 @@ public:
         }
         ImGui::PopStyleVar();
         render_file_picker();
+        fill_options_from_header();
         remove_requested_processor();
         keep_pipeline_if_changed();
         remember_panel_sizes();
@@ -469,6 +475,13 @@ private:
     FilePicker file_picker_;
     // The option whose key opened the picker, which gets the path chosen in it.
     std::optional<OptionPlace> option_being_picked_;
+    // The header of the file picked last, while it is read beside the UI's thread.
+    struct HeaderBeingRead {
+        OptionPlace file_option;
+        std::string file_value;  // the path, as the option holds it
+        std::future<std::vector<HeaderOption>> options;
+    };
+    std::optional<HeaderBeingRead> header_being_read_;
     // Whether, in this frame, the mouse is over the picked port or over one that fits it: the
     // ports whose row handles a click itself while a port is picked.
     bool is_mouse_over_picked_or_fitting_port_ = false;
@@ -2520,12 +2533,59 @@ private:
             GraphProcessor* processor = graph_.find_processor(option_being_picked_->processor);
             if (processor != nullptr &&
                 option_being_picked_->option_index < processor->option_values.size()) {
-                processor->option_values.at(option_being_picked_->option_index) =
-                    string_literal_of(chosen->string());
+                const std::string file_value = string_literal_of(chosen->string());
+                processor->option_values.at(option_being_picked_->option_index) = file_value;
+                start_reading_header(*option_being_picked_, *chosen, file_value);
             }
         }
         if (!file_picker_.is_open()) {
             option_being_picked_.reset();
+        }
+    }
+
+    // Reads a picked file's header on a thread left to end by itself, as a network drive that is
+    // gone may never answer.
+    void start_reading_header(const OptionPlace& file_option, const std::filesystem::path& file,
+                              const std::string& file_value) {
+        std::packaged_task<std::vector<HeaderOption>()> read_header(
+            [file] { return options_from_header_of(file); });
+        header_being_read_ = HeaderBeingRead{
+            .file_option = file_option,
+            .file_value = file_value,
+            .options = read_header.get_future(),
+        };
+        try {
+            std::thread(std::move(read_header)).detach();
+        } catch (const std::system_error&) {
+            header_being_read_.reset();
+        }
+    }
+
+    // Once the picked file's header is read, sets the processor's options that it gives a value.
+    // The others stay as they are, and so do all if the processor is gone or has another file.
+    void fill_options_from_header() {
+        if (!header_being_read_.has_value() ||
+            header_being_read_->options.wait_for(std::chrono::seconds(0)) !=
+                std::future_status::ready) {
+            return;
+        }
+        const OptionPlace file_option = header_being_read_->file_option;
+        const std::string file_value = header_being_read_->file_value;
+        const std::vector<HeaderOption> header_options = header_being_read_->options.get();
+        header_being_read_.reset();
+        GraphProcessor* processor = graph_.find_processor(file_option.processor);
+        if (processor == nullptr || file_option.option_index >= processor->option_values.size() ||
+            processor->option_values.at(file_option.option_index) != file_value) {
+            return;
+        }
+        std::size_t option_index = 0;
+        for (const OptionDescription& option : processor->type->options) {
+            const auto header_option =
+                std::ranges::find(header_options, option.name, &HeaderOption::name);
+            if (header_option != header_options.end()) {
+                processor->option_values.at(option_index) = plain_number_text(header_option->value);
+            }
+            ++option_index;
         }
     }
 

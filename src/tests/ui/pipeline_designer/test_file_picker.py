@@ -56,6 +56,63 @@ def double_click(designer, name):
     designer.click_at(designer.target(name).point())
 
 
+def write_ncs_file(path, *header_lines):
+    """The 16 KiB header of a Neuralynx .ncs file, with no records after it."""
+    header = "\r\n".join(("######## Neuralynx Data File Header", *header_lines, ""))
+    path.write_bytes(header.encode().ljust(16384, b"\0"))
+
+
+def options_after_picking(designer, *header_lines):
+    """A FileStreamer's options before and after a file with this header is picked for it."""
+    recordings = designer.home / "data"
+    recordings.mkdir()
+    write_ncs_file(recordings / "CSC1.ncs", *header_lines)
+    streamer = open_picker_of_streamer(designer)
+    before = designer.processors()[streamer]["options"]
+    go_to(designer, "data")
+    wait_for_target(designer, "file_picker/entry/CSC1.ncs")
+    designer.click("file_picker/entry/CSC1.ncs")
+    designer.click("file_picker/open")
+    # The header is read beside the UI's thread.
+    designer.frames(20)
+    time.sleep(0.1)
+    designer.frames(2)
+    return before, designer.processors()[streamer]["options"]
+
+
+def test_a_picked_files_header_sets_the_options_it_gives_a_value():
+    with Designer() as designer:
+        before, after = options_after_picking(
+            designer, "-SamplingFrequency 32000", "-ADMaxValue 32767",
+            "-ADBitVolts 0.000000305175781250000006", "-InputInverted False")
+        assert before["sampling_rate"] == "32768"
+        assert after["sampling_rate"] == "32000"
+        assert float(after["ad_bit_volts"]) == 0.000000305175781250000006
+        assert after["at_file_end"] == before["at_file_end"]
+
+
+def test_an_option_the_picked_files_header_gives_no_value_stays():
+    with Designer() as designer:
+        before, after = options_after_picking(
+            designer, "-SamplingFrequency 30000", "-ADBitVolts not a number")
+        assert after["sampling_rate"] == "30000"
+        assert after["ad_bit_volts"] == before["ad_bit_volts"]
+
+
+def test_a_picked_file_without_a_header_sets_its_path_alone():
+    with Designer() as designer:
+        session = make_session(designer.home)
+        streamer = open_picker_of_streamer(designer)
+        before = designer.processors()[streamer]["options"]
+        go_to(designer, "data", "session1")
+        wait_for_target(designer, "file_picker/entry/CSC1.ncs")
+        designer.click("file_picker/entry/CSC1.ncs")
+        designer.click("file_picker/open")
+        designer.frames(20)
+        assert designer.processors()[streamer]["options"] == {
+            **before, "file_path": f'"{session / "CSC1.ncs"}"'}
+
+
 def test_a_file_path_option_has_a_key_to_the_picker_and_a_text_option_has_none():
     with Designer() as designer:
         streamer = designer.add_processor("FileStreamer", core=0)
@@ -150,6 +207,22 @@ def test_a_double_click_opens_a_file_whose_kind_is_in_capitals():
         double_click(designer, "file_picker/entry/CSC3.NCS")
         assert not designer.has_target("file_picker")
         assert file_path_of(designer, streamer) == f'"{session / "CSC3.NCS"}"'
+
+
+def test_a_double_click_on_a_folder_opens_no_file_in_it():
+    with Designer() as designer:
+        (designer.home / "data").mkdir()
+        (designer.home / "data" / "CSC1.ncs").write_bytes(b"\0")
+        streamer = open_picker_of_streamer(designer)
+        before = file_path_of(designer, streamer)
+        go_to(designer)
+        folder = wait_for_target(designer, "file_picker/entry/data")
+        designer.click("file_picker/entry/data")
+        file = wait_for_target(designer, "file_picker/entry/CSC1.ncs")
+        assert file.top == folder.top
+        designer.click_at(folder.point())
+        assert designer.has_target("file_picker")
+        assert file_path_of(designer, streamer) == before
 
 
 def test_a_name_that_only_holds_the_kind_is_of_another_kind():
