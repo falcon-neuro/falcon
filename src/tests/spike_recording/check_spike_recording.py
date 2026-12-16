@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["h5py", "matplotlib", "numpy"]
+# dependencies = ["h5py", "numpy", "pyqt6", "pyqtgraph"]
 # ///
 """Checks a file that src/pipelines/spike_recording_pipeline.cpp recorded, against itself: every
 recorded spike must sit on a sample where its channel crosses the threshold in the recorded signal,
