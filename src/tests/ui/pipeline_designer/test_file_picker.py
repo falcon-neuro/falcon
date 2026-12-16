@@ -40,12 +40,19 @@ def open_picker_of_streamer(designer):
     return streamer
 
 
+def go_up_to(designer, folder):
+    """The key that goes up is greyed while a folder is read, so a click on it can do nothing."""
+    end = time.monotonic() + SECONDS_FOR_A_FOLDER
+    while designer.target("file_picker/folder").note != str(folder):
+        assert time.monotonic() < end, f"the picker never went up to {folder}"
+        designer.click("file_picker/up")
+
+
 def go_to(designer, *folder_names):
     """From the home into the folders named. The picker opens in the pipeline's folder for an
     option that holds no path, ~/falcon/prototype_folder in a test."""
-    for _ in ("falcon", "prototype_folder"):
-        designer.click("file_picker/up")
-    assert designer.target("file_picker/folder").note == str(designer.home)
+    for folder in (designer.home / "falcon", designer.home):
+        go_up_to(designer, folder)
     for folder_name in folder_names:
         wait_for_target(designer, f"file_picker/entry/{folder_name}")
         designer.click(f"file_picker/entry/{folder_name}")

@@ -1,11 +1,15 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <ios>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -29,7 +33,7 @@ struct SectionCoefficients {
 
 struct IirCoefficients {
     double sampling_rate = 0;
-    double gain = 0;
+    double gain = 1;
     std::vector<SectionCoefficients> sections;
 };
 
@@ -154,24 +158,24 @@ struct CoefficientsReadSoFar {
 [[nodiscard]] inline ReadCoefficients checked_coefficients(const CoefficientsReadSoFar& read) {
     if (!read.sampling_rate.has_value()) {
         return std::unexpected(
-            "the sampling rate is missing. Add a line at the top with the rate this filter was "
+            "The sampling rate is missing. Add a line at the top with the rate this filter was "
             "designed for, in Hz, e.g. \"# sampling_rate = 30000\"");
     }
     if (!read.stated_section_count.has_value()) {
         return std::unexpected(
-            "the number of sections is missing. Add a line at the top with how many this filter "
+            "The number of sections is missing. Add a line at the top with how many this filter "
             "was designed with, e.g. \"# nstages = 2\"");
     }
     if (!read.gain.has_value()) {
         return std::unexpected(
-            "the gain is missing: one number alone, on the line above the "
+            "The gain is missing: one number alone, on the line above the "
             "sections");
     }
     const auto stated_section_count = static_cast<std::size_t>(*read.stated_section_count);
     if (read.sections.size() != stated_section_count) {
-        return std::unexpected(
-            std::format("nstages says the filter has {} sections, but there are {} below the gain",
-                        stated_section_count, read.sections.size()));
+        return std::unexpected(std::format(
+            "The header says nstages = {}, but the number of sections below the gain is {}",
+            stated_section_count, read.sections.size()));
     }
     return IirCoefficients{
         .sampling_rate = *read.sampling_rate,
@@ -192,13 +196,48 @@ struct CoefficientsReadSoFar {
             const std::optional<std::string> problem =
                 line.starts_with('#') ? read_header_line(read, line) : read_number_line(read, line);
             if (problem.has_value()) {
-                return std::unexpected(std::format("line {}: {}", line_number, *problem));
+                return std::unexpected(std::format("Line {}: {}", line_number, *problem));
             }
         }
         line_start = line_end + 1;
         ++line_number;
     }
     return checked_coefficients(read);
+}
+
+// A file's text, or why the file can't be used, as the end of a sentence that starts with its name.
+using ReadFileText = std::expected<std::string, std::string>;
+
+// The text of a file picked as a coefficients file, with plain line ends. Whether it holds
+// coefficients is left to read_coefficients(). It may wait long for the disk.
+[[nodiscard]] inline ReadFileText text_of_picked_file(const std::filesystem::path& path) {
+    // Room for hundreds of sections. A recording picked by mistake can be larger than the memory.
+    constexpr std::size_t most_bytes = 65536;
+    constexpr std::string_view utf8_mark = "\xEF\xBB\xBF";
+    errno = 0;
+    std::ifstream file(path, std::ios::binary);
+    if (!file.is_open()) {
+        return std::unexpected(
+            std::format("can't be opened: {}", std::system_category().message(errno)));
+    }
+    std::string text(most_bytes + 1, '\0');
+    file.read(text.data(), static_cast<std::streamsize>(text.size()));
+    if (file.bad()) {
+        return std::unexpected("can't be read");
+    }
+    text.resize(static_cast<std::size_t>(file.gcount()));
+    if (text.size() > most_bytes) {
+        return std::unexpected("is too large for a coefficients file");
+    }
+    if (text.contains('\0')) {
+        return std::unexpected("isn't a text file");
+    }
+    // Some Windows editors start a text file with this mark, which no field shows.
+    if (text.starts_with(utf8_mark)) {
+        text.erase(0, utf8_mark.size());
+    }
+    std::erase(text, '\r');
+    return text;
 }
 
 // The coefficients as the text of a file, from which read_coefficients() reads the same doubles.
@@ -237,6 +276,14 @@ inline constexpr std::array<NamedCoefficient, 5> NAMED_COEFFICIENTS{
     NamedCoefficient{.name = ".a1", .member = &SectionCoefficients::a1},
     NamedCoefficient{.name = ".a2", .member = &SectionCoefficients::a2},
 };
+
+// Whether a kind of processor has the three options above, as IirFilter does.
+[[nodiscard]] inline bool has_iir_coefficients(const ProcessorDescription& type) {
+    return std::ranges::any_of(type.options, [](const OptionDescription& option) {
+        return option.name == SECTIONS_OPTION_NAME &&
+               std::string_view(option.type).starts_with("std::array<BiquadSection,");
+    });
+}
 
 // Puts the coefficients into the options of an IirFilter.
 inline void set_coefficients(GraphProcessor& processor, const IirCoefficients& coefficients) {

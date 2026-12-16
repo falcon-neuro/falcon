@@ -1375,103 +1375,103 @@ struct RefusedCoefficients {
 
 inline void test_coefficients_file_is_refused(Failures& failures) {
     const std::vector<RefusedCoefficients> refused_texts{
-        {.what = "an empty text", .text = "", .reason = "the sampling rate is missing"},
+        {.what = "an empty text", .text = "", .reason = "The sampling rate is missing"},
         {
             .what = "no sampling rate",
             .text = "# nstages = 1\n1\n1 2 1 1 0 0\n",
-            .reason = "the sampling rate is missing",
+            .reason = "The sampling rate is missing",
         },
         {
             .what = "no number of sections",
             .text = "# sampling_rate = 30000\n1\n1 2 1 1 0 0\n",
-            .reason = "the number of sections is missing",
+            .reason = "The number of sections is missing",
         },
         {
             .what = "no gain",
             .text = "# sampling_rate = 30000\n# nstages = 1\n1 2 1 1 0 0\n",
-            .reason = "line 3: this first line of numbers must be the gain",
+            .reason = "Line 3: this first line of numbers must be the gain",
         },
         {
             .what = "no numbers",
             .text = "# sampling_rate = 30000\n# nstages = 1\n",
-            .reason = "the gain is missing",
+            .reason = "The gain is missing",
         },
         {
             .what = "a lost last section",
             .text = "# sampling_rate = 30000\n# nstages = 2\n1\n1 2 1 1 0 0\n",
-            .reason = "nstages says the filter has 2 sections, but there are 1",
+            .reason = "The header says nstages = 2, but the number of sections below the gain is 1",
         },
         {
             .what = "a section too many",
             .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 1 0 0\n1 2 1 1 0 0\n",
-            .reason = "nstages says the filter has 1 sections, but there are 2",
+            .reason = "The header says nstages = 1, but the number of sections below the gain is 2",
         },
         {
             .what = "a section of 5 numbers",
             .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 0 0\n",
             .reason =
-                "line 4: a section must have 6 numbers, b0 b1 b2 a0 a1 a2, but this line has 5",
+                "Line 4: a section must have 6 numbers, b0 b1 b2 a0 a1 a2, but this line has 5",
         },
         {
             .what = "a FIR filter's file",
             .text = "# type = fir\n0\n-0.000283064\n-0.00305694\n",
             .reason =
-                "line 3: a section must have 6 numbers, b0 b1 b2 a0 a1 a2, but this line has 1",
+                "Line 3: a section must have 6 numbers, b0 b1 b2 a0 a1 a2, but this line has 1",
         },
         {
             .what = "commas between the numbers",
             .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1, 2, 1, 1, 0, 0\n",
-            .reason = "line 4: \"1,\" can't be read as a number",
+            .reason = "Line 4: \"1,\" can't be read as a number",
         },
         {
             .what = "a decimal comma",
             .text = "# sampling_rate = 30000\n# nstages = 1\n0,175\n1 2 1 1 0 0\n",
-            .reason = "line 3: \"0,175\" can't be read as a number",
+            .reason = "Line 3: \"0,175\" can't be read as a number",
         },
         {
             .what = "a number that isn't one",
             .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 1 nan 0\n",
-            .reason = "line 4: \"nan\" can't be read as a number",
+            .reason = "Line 4: \"nan\" can't be read as a number",
         },
         {
             .what = "an infinite number",
             .text = "# sampling_rate = 30000\n# nstages = 1\ninf\n1 2 1 1 0 0\n",
-            .reason = "line 3: \"inf\" can't be read as a number",
+            .reason = "Line 3: \"inf\" can't be read as a number",
         },
         {
             .what = "a number too large for a double",
             .text = "# sampling_rate = 30000\n# nstages = 1\n1e999\n1 2 1 1 0 0\n",
-            .reason = "line 3: \"1e999\" can't be read as a number",
+            .reason = "Line 3: \"1e999\" can't be read as a number",
         },
         {
             .what = "an a0 of 0",
             .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 0 0 0\n",
-            .reason = "line 4: the fourth number, a0, is 0",
+            .reason = "Line 4: the fourth number, a0, is 0",
         },
         {
             .what = "a sampling rate with its unit",
             .text = "# sampling_rate = 30000 Hz\n# nstages = 1\n1\n1 2 1 1 0 0\n",
-            .reason = "line 1: sampling_rate is \"30000 Hz\"",
+            .reason = "Line 1: sampling_rate is \"30000 Hz\"",
         },
         {
             .what = "a sampling rate of 0",
             .text = "# sampling_rate = 0\n# nstages = 1\n1\n1 2 1 1 0 0\n",
-            .reason = "line 1: sampling_rate is \"0\"",
+            .reason = "Line 1: sampling_rate is \"0\"",
         },
         {
             .what = "two sampling rates",
             .text = "# sampling_rate = 30000\n# sampling_rate = 32000\n# nstages = 1\n1\n",
-            .reason = "line 2: sampling_rate is given a second time",
+            .reason = "Line 2: sampling_rate is given a second time",
         },
         {
             .what = "a broken number of sections",
             .text = "# sampling_rate = 30000\n# nstages = 1.5\n1\n1 2 1 1 0 0\n",
-            .reason = "line 2: nstages is \"1.5\"",
+            .reason = "Line 2: nstages is \"1.5\"",
         },
         {
             .what = "two numbers of sections",
             .text = "# sampling_rate = 30000\n# nstages = 1\n# nstages = 2\n1\n",
-            .reason = "line 3: nstages is given a second time",
+            .reason = "Line 3: nstages is given a second time",
         },
     };
     for (const RefusedCoefficients& refused : refused_texts) {
