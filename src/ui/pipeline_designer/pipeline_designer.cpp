@@ -2107,7 +2107,8 @@ private:
                     is_picker_asked && kind.has_value()) {
                     option_being_picked_ =
                         OptionPlace{.processor = processor->id, .option_index = option_index};
-                    file_picker_.open(*kind, start_folders_of_picker(*kind, value));
+                    file_picker_.open(*kind, option.file_kinds,
+                                      start_folders_of_picker(*kind, value));
                 }
             }
             ++option_index;
@@ -2436,11 +2437,10 @@ private:
 
     // Whether an option is a path that the picker sets, and whether of a file or of a folder.
     [[nodiscard]] static std::optional<PickedKind> picked_kind_of(const OptionDescription& option) {
-        const std::string_view type = option.type;
-        if (is_file_path_type(type)) {
+        if (!option.file_kinds.empty()) {
             return PickedKind::File;
         }
-        if (type == "DirectoryPath") {
+        if (std::string_view(option.type) == "DirectoryPath") {
             return PickedKind::Folder;
         }
         return std::nullopt;

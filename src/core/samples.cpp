@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include "file_kinds.cpp"
 #include "logger.cpp"
 
 // Engine, part 1 of 5: the instruction set, stream types, a sample's header and sample buffers.
@@ -55,27 +56,8 @@ struct Str {
     [[nodiscard]] constexpr const char* c_str() const { return characters.data(); }
 };
 
-// Whether a text ends in this ending, its capitals taken as small letters: a file copied from
-// Windows may say .NCS.
-[[nodiscard]] constexpr bool has_ending_in_any_case(std::string_view text,
-                                                    std::string_view small_letter_ending) {
-    if (text.size() < small_letter_ending.size()) {
-        return false;
-    }
-    const std::string_view text_ending = text.substr(text.size() - small_letter_ending.size());
-    for (std::size_t index = 0; index < small_letter_ending.size(); ++index) {
-        const char character = text_ending[index];
-        const char small_character = character >= 'A' && character <= 'Z'
-                                         ? static_cast<char>(character - 'A' + 'a')
-                                         : character;
-        if (small_character != small_letter_ending[index]) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// The end of a file's name that tells its kind, e.g. the ".ncs" of FilePath<".ncs">.
+// The end of a file's name that tells its kind, e.g. the ".ncs" of FilePath<".ncs">, or "*" for
+// any file.
 template <std::size_t SizeWithZero>
 struct FileKind {
     std::array<char, SizeWithZero> characters{};
@@ -84,8 +66,13 @@ struct FileKind {
     // could end the kind or the type where the designer reads it back from the type's name.
     // NOLINTNEXTLINE(modernize-avoid-c-arrays)
     consteval FileKind(const char (&text)[SizeWithZero]) {
+        if (std::string_view(text) == "*") {
+            characters[0] = '*';
+            return;
+        }
         if (SizeWithZero < 3 || text[0] != '.') {
-            throw std::invalid_argument("a kind of file starts with a dot, e.g. .ncs");
+            throw std::invalid_argument(
+                "a kind of file starts with a dot, e.g. .ncs, or is * for any file");
         }
         for (std::size_t index = 0; index < SizeWithZero - 1; ++index) {
             const char character = text[index];
@@ -105,12 +92,13 @@ struct FileKind {
 };
 
 // A file that must exist and that the processor reads, of one of the kinds named, e.g.
-// FilePath<".ncs", ".nrd">. The designer offers a picker of files for an option of this type,
-// and a plain text field for a Str.
+// FilePath<".ncs", ".nrd">, or of any kind for FilePath<"*">. The designer offers a picker of
+// files for an option of this type, and a plain text field for a Str.
 template <FileKind... Kinds>
 struct FilePath : Str {
     static_assert(sizeof...(Kinds) > 0,
-                  "a FilePath names the kinds of file it takes, e.g. FilePath<\".ncs\">");
+                  "a FilePath names the kinds of file it takes, e.g. FilePath<\".ncs\">, or "
+                  "FilePath<\"*\"> for any file");
 
     // So that an options struct that leaves its FilePath out doesn't compile with an empty path.
     FilePath() = delete;
@@ -120,7 +108,7 @@ struct FilePath : Str {
         if (path.empty()) {
             throw std::invalid_argument("no file is chosen for this option");
         }
-        if (!(has_ending_in_any_case(path, Kinds.view()) || ...)) {
+        if (!(is_of_file_kind(path, Kinds.view()) || ...)) {
             std::string message = "the file's name must end in";
             bool is_first_kind = true;
             for (const std::string_view kind : {Kinds.view()...}) {

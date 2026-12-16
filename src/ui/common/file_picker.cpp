@@ -7,14 +7,17 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
+#include "../pipeline_designer/tooltip.cpp"
 #include "../ui_driver/ui_driver_targets.cpp"
 #include "colours.cpp"
+#include "core/file_kinds.cpp"
 #include "fonts.cpp"
 #include "icons.cpp"
 #include "instrument.cpp"
@@ -142,14 +145,18 @@ private:
 
 // The picker: the folder it shows with a key that goes up from it, what that folder holds, and
 // Cancel with Open, or Choose this folder. A click on a folder goes into it; a click on a file
-// picks it, and a double click opens it. Escape cancels and Enter opens. A picker of folders
-// lists no file.
+// picks it, and a double click opens it. Escape cancels and Enter opens. A file of a kind that
+// isn't taken is greyed and can't be picked. A picker of folders lists no file.
 class FilePicker {
 public:
     // Opens the picker in the next frame, on the first of these folders that can be read. Each is
-    // taken from the working directory if it is relative.
-    void open(PickedKind kind, const std::vector<std::filesystem::path>& start_folders) {
+    // taken from the working directory if it is relative. The file kinds are the ends of the names
+    // of the files that can be picked, in small letters, e.g. ".ncs", or "*" for any file; a
+    // picker of folders needs none.
+    void open(PickedKind kind, std::span<const char* const> file_kinds,
+              const std::vector<std::filesystem::path>& start_folders) {
         kind_ = kind;
+        file_kinds_.assign(file_kinds.begin(), file_kinds.end());
         is_open_ = true;
         is_opening_asked_ = true;
         std::vector<std::filesystem::path> absolute_folders;
@@ -273,6 +280,24 @@ private:
         return shown_->folder / picked_name_;
     }
 
+    [[nodiscard]] bool is_taken(std::string_view file_name) const {
+        return std::ranges::any_of(file_kinds_, [file_name](const std::string& file_kind) {
+            return is_of_file_kind(file_name, file_kind);
+        });
+    }
+
+    // The kinds of file taken, in words, e.g. ".ncs or .nrd".
+    [[nodiscard]] std::string file_kinds_text() const {
+        std::string text;
+        for (const std::string& file_kind : file_kinds_) {
+            if (!text.empty()) {
+                text += " or ";
+            }
+            text += file_kind;
+        }
+        return text;
+    }
+
     void render_title() const {
         push_ui_font(PANEL_TEXT_SIZE, FontStyle::Bold);
         ImGui::TextUnformatted(kind_ == PickedKind::File ? "Choose a file" : "Choose a folder");
@@ -366,15 +391,24 @@ private:
         }
     }
 
-    // One row, its icon and its name. Returns whether it was clicked.
+    // One row, its icon and its name, greyed with the reason in its tooltip for a file that isn't
+    // taken. Returns whether it was clicked, which a greyed one never is.
     [[nodiscard]] bool render_entry_row(const FolderEntry& entry, int row) const {
         const std::string label =
             std::format("{} {}##{}", entry.is_folder ? icon("folder-line") : icon("file-line"),
                         entry.name, row);
         const bool is_picked = !entry.is_folder && entry.name == picked_name_;
+        const bool is_greyed = !entry.is_folder && !is_taken(entry.name);
+        ImGui::BeginDisabled(is_greyed);
         const bool is_clicked =
             ImGui::Selectable(label.c_str(), is_picked, ImGuiSelectableFlags_AllowDoubleClick);
-        name_last_item_for_ui_driver({"file_picker", "entry", entry.name});
+        ImGui::EndDisabled();
+        const std::string why_greyed =
+            is_greyed ? std::format("Not a {} file.", file_kinds_text()) : std::string();
+        name_last_item_for_ui_driver({"file_picker", "entry", entry.name}, why_greyed);
+        if (is_greyed) {
+            render_item_tooltip(why_greyed.c_str());
+        }
         return is_clicked;
     }
 
@@ -436,6 +470,7 @@ private:
     }
 
     PickedKind kind_ = PickedKind::File;
+    std::vector<std::string> file_kinds_;
     bool is_open_ = false;
     bool is_opening_asked_ = false;
     bool is_reading_ = false;

@@ -51,6 +51,11 @@ def go_to(designer, *folder_names):
         designer.click(f"file_picker/entry/{folder_name}")
 
 
+def double_click(designer, name):
+    designer.click(name)
+    designer.click_at(designer.target(name).point())
+
+
 def test_a_file_path_option_has_a_key_to_the_picker_and_a_text_option_has_none():
     with Designer() as designer:
         streamer = designer.add_processor("FileStreamer", core=0)
@@ -88,6 +93,74 @@ def test_folders_come_first_and_hidden_entries_are_left_out():
         assert set(entries) == {"tetrodes", "CSC1.ncs", "CSC2.ncs", "notes.txt"}
         listed = sorted(entries, key=lambda name: entries[name].top)
         assert listed == ["tetrodes", "CSC1.ncs", "CSC2.ncs", "notes.txt"]
+
+
+def test_a_file_of_another_kind_is_listed_greyed_and_says_why():
+    with Designer() as designer:
+        make_session(designer.home)
+        open_picker_of_streamer(designer)
+        go_to(designer, "data", "session1")
+        assert wait_for_target(designer, "file_picker/entry/notes.txt").note == "Not a .ncs file."
+        assert designer.target("file_picker/entry/CSC1.ncs").note == ""
+        assert designer.target("file_picker/entry/tetrodes").note == ""
+
+
+def test_a_file_of_another_kind_cant_be_picked_by_click_double_click_or_enter():
+    with Designer() as designer:
+        make_session(designer.home)
+        streamer = open_picker_of_streamer(designer)
+        before = file_path_of(designer, streamer)
+        go_to(designer, "data", "session1")
+        wait_for_target(designer, "file_picker/entry/notes.txt")
+
+        def assert_nothing_is_opened():
+            designer.frames(2)
+            assert designer.has_target("file_picker")
+            assert file_path_of(designer, streamer) == before
+
+        designer.click("file_picker/entry/notes.txt")
+        designer.click("file_picker/open")
+        assert_nothing_is_opened()
+        designer.key("Enter")
+        assert_nothing_is_opened()
+        double_click(designer, "file_picker/entry/notes.txt")
+        assert_nothing_is_opened()
+
+
+def test_a_click_on_a_file_of_another_kind_leaves_the_picked_file_picked():
+    with Designer() as designer:
+        session = make_session(designer.home)
+        streamer = open_picker_of_streamer(designer)
+        go_to(designer, "data", "session1")
+        wait_for_target(designer, "file_picker/entry/CSC1.ncs")
+        designer.click("file_picker/entry/CSC1.ncs")
+        designer.click("file_picker/entry/notes.txt")
+        designer.key("Enter")
+        assert not designer.has_target("file_picker")
+        assert file_path_of(designer, streamer) == f'"{session / "CSC1.ncs"}"'
+
+
+def test_a_double_click_opens_a_file_whose_kind_is_in_capitals():
+    with Designer() as designer:
+        session = make_session(designer.home)
+        (session / "CSC3.NCS").write_bytes(b"\0")
+        streamer = open_picker_of_streamer(designer)
+        go_to(designer, "data", "session1")
+        assert wait_for_target(designer, "file_picker/entry/CSC3.NCS").note == ""
+        double_click(designer, "file_picker/entry/CSC3.NCS")
+        assert not designer.has_target("file_picker")
+        assert file_path_of(designer, streamer) == f'"{session / "CSC3.NCS"}"'
+
+
+def test_a_name_that_only_holds_the_kind_is_of_another_kind():
+    with Designer() as designer:
+        session = make_session(designer.home)
+        for name in ("CSC4.ncs.bak", "CSC5ncs"):
+            (session / name).write_bytes(b"\0")
+        open_picker_of_streamer(designer)
+        go_to(designer, "data", "session1")
+        assert wait_for_target(designer, "file_picker/entry/CSC4.ncs.bak").note == "Not a .ncs file."
+        assert designer.target("file_picker/entry/CSC5ncs").note == "Not a .ncs file."
 
 
 def test_an_option_that_holds_no_path_opens_the_picker_in_the_pipelines_folder():

@@ -19,6 +19,9 @@ struct OptionDescription {
     // Every value the option can have, each as written in pipeline.cpp, when its type is a fixed
     // list of values (an enum); empty for any other type.
     std::span<const char* const> choices;
+    // The ends of a file's name that a FilePath option takes, e.g. ".ncs", in small letters, or
+    // "*" for any file; empty for any other type.
+    std::span<const char* const> file_kinds;
 };
 
 // A value that a processor's options fix rather than let the user set: a static constexpr member
