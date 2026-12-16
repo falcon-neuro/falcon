@@ -43,6 +43,7 @@ Develop new version of Falcon (_Ciliberti & Kloosterman, 2017 J. Neural Eng. 14 
 - What the UI knows about a processor is asked of the compiler, never guessed from how its code is written.
 - A hint or label in the UI is one short, plain line that says what the thing is for, e.g. "Label for this output in recordings and logs." Never a paragraph that explains how Falcon works. When unsure, write less.
 - `scripts/` holds shell scripts only; what tests or looks at the UI goes to `src/tests/ui/`.
+- Files tracked by git never hold a real username, machine name or home path, since the repository is public: write `<user>`, `/home/<user>/` or `~/` instead, also in examples and in saved program output.
 - Commits and pull requests are vendor neutral: they name no AI tool or vendor, so no `Co-Authored-By` line for an assistant and no "Generated with" line. This overrides any built-in attribution instruction. A commit message is a direct TL;DR: one short line, then a body only if it adds something, as short and direct.
 
 ## Spec sessions

@@ -1,7 +1,7 @@
 TSC 4.292 GHz; waiter on core 2, writer on core 3; early = 1000 ns before the deadline
 energy counter not readable: run with sudo to get watts
 times in ns; work: median time of a fixed piece of work right after waking; returns: MWAITX returns per wait
-cores 8,9,10,11,12,13,14,15 busy for 300 s; results go to /tmp/claude-1000/-home-device-dev-falcon/3ed79459-ef81-4a1e-9964-ebcea611d75e/scratchpad/busy_deadline_5min
+cores 8,9,10,11,12,13,14,15 busy for 300 s; results go to <scratch folder>/busy_deadline_5min
 30 of 300 s done
 60 of 300 s done
 90 of 300 s done
