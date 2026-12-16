@@ -22,6 +22,11 @@ struct LockoutChange : Event {
 };
 
 struct RippleDetectorOptions {
+    /// How far the signal's power must rise above its usual level to count as a ripple, in mean
+    /// absolute deviations above its running mean. It must be above 0. A lower value detects more
+    /// ripples and earlier, a higher one fewer and later. It isn't used when the input
+    /// threshold_multiplier is connected.
+    double threshold_multiplier = 6;
     /// The time over which the detector averages the signal to learn its usual level and spread,
     /// in seconds. For the first such period after the start it only learns and detects nothing.
     /// It must last at least one sample. A longer time gives a steadier threshold, which follows
@@ -38,6 +43,7 @@ struct RippleDetectorOptions {
 /// learns as it runs.
 template <typename InputStreamInfo, RippleDetectorOptions options>
 struct RippleDetector {
+    static_assert(options.threshold_multiplier > 0, "the threshold multiplier must be above 0");
     static_assert(options.smoothing_time_seconds * InputStreamInfo::rate >= 1,
                   "the smoothing time is shorter than one sample");
     static_assert(options.lockout_milliseconds >= 0, "the lockout can't be negative");
@@ -47,10 +53,11 @@ struct RippleDetector {
         /// detector follows the signal's power, the mean over all channels of their squared
         /// values, so every channel of the stream should carry ripples.
         SampleInputBuffer<InputStreamInfo> input;
-        /// How far the signal's power must rise above its usual level to count as a ripple, in
-        /// mean absolute deviations above its running mean. A lower value detects more ripples
-        /// and earlier, a higher one fewer and later. A change takes effect on the next sample.
-        StateInput<float, 6.0F> threshold_multiplier = UNCONNECTED;
+        /// Replaces the option threshold_multiplier, so that the threshold can change during a
+        /// run: how far the signal's power must rise above its running mean to count as a ripple,
+        /// in mean absolute deviations. A change takes effect on the next sample. While nothing is
+        /// connected, the option's value is used.
+        StateInput<double, options.threshold_multiplier> threshold_multiplier = UNCONNECTED;
         /// Whether the detector is detecting. While it is off, e.g. during a stimulation's
         /// artifact, samples are neither tested nor added to the running statistics.
         StateInput<bool, true> is_detection_enabled = UNCONNECTED;
@@ -95,9 +102,7 @@ struct RippleDetector {
             return;
         }
 
-        const float threshold_multiplier = connections.threshold_multiplier;
-        const double threshold =
-            static_cast<double>(threshold_multiplier) * mean_absolute_deviation_;
+        const double threshold = connections.threshold_multiplier * mean_absolute_deviation_;
         const double distance = envelope - mean_;
         const bool is_crossing = previous_distance_ <= threshold && distance > threshold;
         previous_distance_ = distance;
