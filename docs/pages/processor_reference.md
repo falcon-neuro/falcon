@@ -9,7 +9,7 @@ Falcon's built-in processors. Each page gives the processor's inputs, outputs an
 | Processor | Description |
 |-----------|-------------|
 | [`Capture`](processors/capture.md) | Writes the samples and events of its connections into one file. |
-| [`EventGenerator`](processors/event_generator.md) | Emits an event at a fixed rate, from a timer. |
+| [`EventGenerator`](processors/event_generator.md) | Emits an event at a fixed rate, timed by the samples of its input. |
 | [`EventLogger`](processors/event_logger.md) | Writes the events it receives to the log, each one or their number in each second. |
 | [`FirFilter`](processors/fir_filter.md) | Filters every channel with the same FIR filter, given as its taps. |
 | [`IirFilter`](processors/iir_filter.md) | Filters every channel with the same recursive filter, given as a cascade of second-order sections. |

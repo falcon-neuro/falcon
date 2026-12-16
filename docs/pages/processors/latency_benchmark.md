@@ -12,9 +12,7 @@ Placed right before an output processor, it measures all of Falcon's work up to 
 
 | Name | Carries |
 |------|---------|
-| `input` | Events that belong to a sample, for example [`TriggerEvent`](../data_flow/events.md#triggerevent). |
-
-An event that belongs to no sample, such as [`ScheduledEvent`](../data_flow/events.md#scheduledevent), has no arrival to count from, so it can't be connected.
+| `input` | Events of any kind, for example [`TriggerEvent`](../data_flow/events.md#triggerevent). |
 
 ## Option
 

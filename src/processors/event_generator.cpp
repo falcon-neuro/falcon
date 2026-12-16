@@ -27,7 +27,8 @@ struct EventGenerator {
         /// The signal whose samples time the events. Only their sample numbers are read.
         SampleInputBuffer<InputStreamInfo> input;
         /// One event each time the period has passed, on the first sample at or after it,
-        /// numbered from 1. An event whose sample was lost is left out, not emitted late.
+        /// numbered from 1. If that sample was lost, the event comes on the first sample after the
+        /// gap; several due in one gap give one event.
         EventOutputBuffer<ScheduledEvent, 1> output;
     };
 
