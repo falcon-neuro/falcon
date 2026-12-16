@@ -195,6 +195,14 @@ button.candidate:hover { border-color: var(--muted); }
     ]
   },
   {
+    "name": "FileStreamer",
+    "what": "Plays a recording from a file as a stream, at the recording's own pace.",
+    "is_decided": true,
+    "icons": [
+      { "label": "Tape reel", "svg": "<circle cx='9' cy='10' r='7'/><circle cx='9' cy='10' r='0.8'/><circle cx='9' cy='6.1' r='1.9'/><circle cx='12.38' cy='11.95' r='1.9'/><circle cx='5.62' cy='11.95' r='1.9'/><path d='M9 17h13'/>" }
+    ]
+  },
+  {
     "name": "FirFilter",
     "what": "An FIR filter on every channel.",
     "is_decided": true,
@@ -326,8 +334,8 @@ const brochure = document.getElementById('brochure');
 const pickCount = document.getElementById('pick-count');
 const pickSummary = document.getElementById('pick-summary');
 const openProcessors = processors.filter((processor) => !processor.is_decided);
-const picksKey = 'falcon-processor-icon-picks-round-3';
-const reasonsKey = 'falcon-processor-icon-reject-reasons-round-3';
+const picksKey = 'falcon-processor-icon-picks-round-4';
+const reasonsKey = 'falcon-processor-icon-reject-reasons-round-4';
 const rejected = 'rejected';
 
 function readStored(key) {
