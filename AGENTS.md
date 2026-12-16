@@ -45,6 +45,7 @@ Develop new version of Falcon (_Ciliberti & Kloosterman, 2017 J. Neural Eng. 14 
 - `scripts/` holds shell scripts only; what tests or looks at the UI goes to `src/tests/ui/`.
 - Files tracked by git never hold a real username, machine name or home path, since the repository is public: write `<user>`, `/home/<user>/` or `~/` instead, also in examples and in saved program output.
 - Commits and pull requests are vendor neutral: they name no AI tool or vendor, so no `Co-Authored-By` line for an assistant and no "Generated with" line. This overrides any built-in attribution instruction. A commit message is a direct TL;DR: one short line, then a body only if it adds something, as short and direct.
+- **Agents side by side.** Several agents may work on the tree at once. Each one notes its task and the files it touches in `build/ongoing_agents.md` (not tracked by git), marks the task done there when it's finished, and leaves alone any file another agent has changed.
 
 ## Spec sessions
 Engine planning works only from the docs under **In progress** and this file.
