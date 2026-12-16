@@ -1,7 +1,8 @@
 // Tests the pipeline's writer and reader (src/ui/pipeline_designer/pipeline_writer.cpp and
-// pipeline_reader.cpp) without the UI: it builds graphs, writes them, reads texts, and holds each
-// result against what is expected. It prints a line for each test and exits with 1 if one failed.
-// run.py in this folder runs it.
+// pipeline_reader.cpp) and the reader of a filter's coefficients file (coefficients_file.cpp)
+// without the UI: it builds graphs, writes them, reads texts, and holds each result against what is
+// expected. It prints a line for each test and exits with 1 if one failed. run.py in this folder
+// runs it.
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #include <string_view>
 #include <vector>
 #include "all_processors.cpp"
+#include "ui/pipeline_designer/coefficients_file.cpp"
 #include "ui/pipeline_designer/pipeline_graph.cpp"
 #include "ui/pipeline_designer/pipeline_reader.cpp"
 #include "ui/pipeline_designer/pipeline_writer.cpp"
@@ -1310,6 +1312,178 @@ inline void test_writer_refuses_what_it_can_not_write(Failures& failures) {
                       "the pipeline holds no processor");
 }
 
+// Coefficients as a text in which two that differ in any bit differ, or why they weren't read.
+[[nodiscard]] inline std::string described(const ReadCoefficients& read) {
+    if (!read.has_value()) {
+        return read.error();
+    }
+    std::string text = std::format("sampling rate {}, gain {}\n", read->sampling_rate, read->gain);
+    for (const SectionCoefficients& section : read->sections) {
+        text += std::format("{} {} {} / {} {}\n", section.b0, section.b1, section.b2, section.a1,
+                            section.a2);
+    }
+    return text;
+}
+
+inline void test_coefficients_file_is_read(Failures& failures) {
+    constexpr std::string_view expected =
+        "sampling rate 30000, gain 0.175014382674721\n"
+        "1 2 1 / -0.4116456379943422 0.1208387236075018\n"
+        "1 -2 1 / -1.888701220483925 0.8929613419279413\n";
+    constexpr std::string_view file =
+        "##\n"
+        "# format = text\n"
+        "# type = biquad\n"
+        "# description = bessel bandpass filter (of signal with sampling frequency = 32000 Hz)\n"
+        "#\n"
+        "# sampling_rate = 30000\n"
+        "# nstages = 2\n"
+        "##\n"
+        "0.175014382674721\n"
+        "1.0 2.0 1.0 1.0 -0.4116456379943422 0.1208387236075018\n"
+        "1.0 -2.0 1.0 1.0 -1.888701220483925 0.8929613419279413\n";
+    expect_equal_texts(failures, "the file", described(read_coefficients(file)), expected);
+
+    std::string with_windows_line_ends;
+    for (const char character : file) {
+        with_windows_line_ends += character == '\n' ? "\r\n" : std::string(1, character);
+    }
+    expect_equal_texts(failures, "the file with Windows' line ends",
+                       described(read_coefficients(with_windows_line_ends)), expected);
+
+    expect_equal_texts(failures, "the same values laid out by hand",
+                       described(read_coefficients(
+                           "\n#sampling_rate=3e4\n\n  0.175014382674721  \n"
+                           "1\t2   1 1 -0.4116456379943422 0.1208387236075018\n"
+                           "# the high-pass half\n"
+                           "1 -2 1 1 -1.888701220483925 0.8929613419279413\n# nstages = 2")),
+                       expected);
+
+    expect_equal_texts(failures, "a section whose a0 isn't 1",
+                       described(read_coefficients("# sampling_rate = 24414.0625\n# nstages = 1\n"
+                                                   "3.405376527201278e-04\n2 4 -2 2 -1 0.5\n")),
+                       "sampling rate 24414.0625, gain 0.0003405376527201278\n"
+                       "1 2 -1 / -0.5 0.25\n");
+}
+
+// A text of a coefficients file, and a part of what its refusal says.
+struct RefusedCoefficients {
+    std::string_view what;
+    std::string_view text;
+    std::string_view reason;
+};
+
+inline void test_coefficients_file_is_refused(Failures& failures) {
+    const std::vector<RefusedCoefficients> refused_texts{
+        {.what = "an empty text", .text = "", .reason = "the sampling rate is missing"},
+        {
+            .what = "no sampling rate",
+            .text = "# nstages = 1\n1\n1 2 1 1 0 0\n",
+            .reason = "the sampling rate is missing",
+        },
+        {
+            .what = "no number of sections",
+            .text = "# sampling_rate = 30000\n1\n1 2 1 1 0 0\n",
+            .reason = "the number of sections is missing",
+        },
+        {
+            .what = "no gain",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1 2 1 1 0 0\n",
+            .reason = "line 3: this first line of numbers must be the gain",
+        },
+        {
+            .what = "no numbers",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n",
+            .reason = "the gain is missing",
+        },
+        {
+            .what = "a lost last section",
+            .text = "# sampling_rate = 30000\n# nstages = 2\n1\n1 2 1 1 0 0\n",
+            .reason = "nstages says the filter has 2 sections, but there are 1",
+        },
+        {
+            .what = "a section too many",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 1 0 0\n1 2 1 1 0 0\n",
+            .reason = "nstages says the filter has 1 sections, but there are 2",
+        },
+        {
+            .what = "a section of 5 numbers",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 0 0\n",
+            .reason =
+                "line 4: a section must have 6 numbers, b0 b1 b2 a0 a1 a2, but this line has 5",
+        },
+        {
+            .what = "a FIR filter's file",
+            .text = "# type = fir\n0\n-0.000283064\n-0.00305694\n",
+            .reason =
+                "line 3: a section must have 6 numbers, b0 b1 b2 a0 a1 a2, but this line has 1",
+        },
+        {
+            .what = "commas between the numbers",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1, 2, 1, 1, 0, 0\n",
+            .reason = "line 4: \"1,\" can't be read as a number",
+        },
+        {
+            .what = "a decimal comma",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n0,175\n1 2 1 1 0 0\n",
+            .reason = "line 3: \"0,175\" can't be read as a number",
+        },
+        {
+            .what = "a number that isn't one",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 1 nan 0\n",
+            .reason = "line 4: \"nan\" can't be read as a number",
+        },
+        {
+            .what = "an infinite number",
+            .text = "# sampling_rate = 30000\n# nstages = 1\ninf\n1 2 1 1 0 0\n",
+            .reason = "line 3: \"inf\" can't be read as a number",
+        },
+        {
+            .what = "a number too large for a double",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1e999\n1 2 1 1 0 0\n",
+            .reason = "line 3: \"1e999\" can't be read as a number",
+        },
+        {
+            .what = "an a0 of 0",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n1\n1 2 1 0 0 0\n",
+            .reason = "line 4: the fourth number, a0, is 0",
+        },
+        {
+            .what = "a sampling rate with its unit",
+            .text = "# sampling_rate = 30000 Hz\n# nstages = 1\n1\n1 2 1 1 0 0\n",
+            .reason = "line 1: sampling_rate is \"30000 Hz\"",
+        },
+        {
+            .what = "a sampling rate of 0",
+            .text = "# sampling_rate = 0\n# nstages = 1\n1\n1 2 1 1 0 0\n",
+            .reason = "line 1: sampling_rate is \"0\"",
+        },
+        {
+            .what = "two sampling rates",
+            .text = "# sampling_rate = 30000\n# sampling_rate = 32000\n# nstages = 1\n1\n",
+            .reason = "line 2: sampling_rate is given a second time",
+        },
+        {
+            .what = "a broken number of sections",
+            .text = "# sampling_rate = 30000\n# nstages = 1.5\n1\n1 2 1 1 0 0\n",
+            .reason = "line 2: nstages is \"1.5\"",
+        },
+        {
+            .what = "two numbers of sections",
+            .text = "# sampling_rate = 30000\n# nstages = 1\n# nstages = 2\n1\n",
+            .reason = "line 3: nstages is given a second time",
+        },
+    };
+    for (const RefusedCoefficients& refused : refused_texts) {
+        const ReadCoefficients read = read_coefficients(refused.text);
+        if (read.has_value()) {
+            failures.push_back(std::format("{} was read as:\n{}", refused.what, described(read)));
+            continue;
+        }
+        expect_text_holds(failures, refused.what, read.error(), refused.reason);
+    }
+}
+
 struct NamedTest {
     std::string_view name;
     void (*run)(Failures&);
@@ -1447,6 +1621,14 @@ inline void test_writer_s_lines_of_each_processor_are_its_declaration_and_its_ca
         {
             .name = "writer_s_lines_of_each_processor_are_its_declaration_and_its_call",
             .run = test_writer_s_lines_of_each_processor_are_its_declaration_and_its_call,
+        },
+        {
+            .name = "coefficients_file_is_read",
+            .run = test_coefficients_file_is_read,
+        },
+        {
+            .name = "coefficients_file_is_refused",
+            .run = test_coefficients_file_is_refused,
         },
     };
     std::size_t failed_count = 0;
