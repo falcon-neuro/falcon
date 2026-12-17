@@ -1,6 +1,7 @@
 #pragma once
 #include <imgui.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -136,7 +137,9 @@ uniform int u_last_place_shown;
 uniform int u_last_place_with_dot;
 uniform float u_microvolts_per_half_row;
 uniform float u_row_height;
-uniform vec4 u_colour;
+const int trace_colour_count = 6;
+uniform vec4 u_colours[trace_colour_count];
+uniform int u_first_row;
 in vec2 place_in_row;
 flat in int row;
 out vec4 fragment_colour;
@@ -199,20 +202,24 @@ float smooth_coverage() {
     return max(clamp(half_line_width + 0.5 - to_line, 0.0, 1.0),
                dot_radius > half_line_width ? clamp(dot_radius + 0.5 - to_dot, 0.0, 1.0) : 0.0);
 }
+vec4 colour_of_row() {
+    return u_colours[(u_first_row + row) % trace_colour_count];
+}
 void main() {
     int column = clamp(int(place_in_row.x), 0, u_width - 1);
     if (column >= u_sweep_column && column < u_sweep_column + sweep_gap_columns) discard;
     if (u_is_smooth != 0) {
         float coverage = smooth_coverage();
         if (coverage <= 0.0) discard;
-        fragment_colour = vec4(u_colour.rgb, u_colour.a * coverage);
+        vec4 colour = colour_of_row();
+        fragment_colour = vec4(colour.rgb, colour.a * coverage);
         return;
     }
     vec2 lowest_and_highest = columns[row * u_width + (column + u_first_column) % u_width];
     if (lowest_and_highest.x > lowest_and_highest.y) discard;
     float pixel = floor(place_in_row.y);
     if (pixel < pixel_of(lowest_and_highest.y) || pixel > pixel_of(lowest_and_highest.x)) discard;
-    fragment_colour = u_colour;
+    fragment_colour = colour_of_row();
 }
 )glsl";
 
@@ -221,6 +228,19 @@ struct RowsOnScreen {
     ImVec2 origin;  // the top left of the first row drawn
     float row_height = 0.0f;
     float row_pitch = 0.0f;  // from one row's top to the next one's
+};
+
+// The colours of a signal's traces, one for each row and then from the first again, so that a trace
+// stands out from its neighbours.
+struct TraceColours {
+    static constexpr std::size_t trace_colour_count = 6;
+
+    std::array<ImVec4, trace_colour_count> in_turn;
+
+    // `row` is counted from the signal's first one, in view or not.
+    [[nodiscard]] const ImVec4& of_row(int row) const {
+        return in_turn[static_cast<std::size_t>(row) % trace_colour_count];
+    }
 };
 
 // Draws a stream's history, a row for each channel asked for.
@@ -274,7 +294,9 @@ public:
         RowsOnScreen rows;
         // What the distance from a row's middle to its top stands for.
         float microvolts_per_half_row = 0.0f;
-        ImVec4 colour;
+        TraceColours colours;
+        // Of the first row drawn, counted from the signal's first one.
+        int first_row = 0;
     };
 
     // Brings the columns of the view up to date, and queues the traces into ImGui's drawing, so
@@ -293,7 +315,8 @@ public:
         samples_back_ =
             std::min<std::uint64_t>(view.samples_back, history.history_samples - view_.samples);
         microvolts_per_half_row_ = view.microvolts_per_half_row;
-        colour_ = view.colour;
+        colours_ = view.colours;
+        first_row_ = view.first_row;
         if (!is_usable() || view_.width == 0 || view_.channels.empty()) {
             return;
         }
@@ -376,7 +399,8 @@ private:
     bool is_sweeping_ = true;
     std::uint64_t samples_back_ = 0;
     float microvolts_per_half_row_ = 0.0f;
-    ImVec4 colour_;
+    TraceColours colours_;
+    int first_row_ = 0;
     // Of the latest sample in view. It lies before sample 0, far up in the numbers, where the view
     // ends before the run's start.
     std::uint64_t view_last_number_ = 0;
@@ -479,7 +503,8 @@ private:
         draw_program_.set_float("u_row_height", rows_.row_height);
         draw_program_.set_pair("u_origin", rows_.origin);
         draw_program_.set_float("u_row_pitch", rows_.row_pitch);
-        draw_program_.set_colour("u_colour", colour_);
+        draw_program_.set_fours("u_colours", colours_.in_turn);
+        draw_program_.set_int("u_first_row", first_row_);
         set_window_of(draw_program_);
         draw_program_.use();
         glBindVertexArray(empty_vertex_array_);

@@ -52,7 +52,7 @@ struct ViewerSettings {
     static constexpr float fitting_row_height = 0.0f;
 
     float view_seconds = 1.0f;
-    float row_height = fitting_row_height;  // pixels
+    float row_height = 48.0f;  // pixels
     // What the distance from a row's middle to its top stands for, of each stream whose scale the
     // user set, by the stream's name after its Capture's, e.g. "capture.filter.output".
     std::map<std::string, float, std::less<>> microvolts_per_half_row;
@@ -245,6 +245,29 @@ private:
     // Of traces that are filtered for the picture, so that they can't be taken for what was
     // recorded, and of the words that say so.
     static constexpr ImVec4 filtered_colour{0.447f, 0.263f, 0.639f, 1.0f};
+    static constexpr TraceColours filtered_trace_colours{
+        .in_turn =
+            {
+                ImVec4{0.227f, 0.078f, 0.471f, 1.0f},
+                ImVec4{0.761f, 0.333f, 0.784f, 1.0f},
+                ImVec4{0.424f, 0.208f, 0.753f, 1.0f},
+                ImVec4{0.369f, 0.063f, 0.376f, 1.0f},
+                ImVec4{0.627f, 0.478f, 0.902f, 1.0f},
+                ImVec4{0.557f, 0.184f, 0.627f, 1.0f},
+            },
+    };
+    // Ordered so that neighbours differ for the colour-blind too. None is violet.
+    static constexpr TraceColours trace_colours{
+        .in_turn =
+            {
+                ImVec4{0.110f, 0.094f, 0.082f, 1.0f},
+                ImVec4{0.639f, 0.094f, 0.184f, 1.0f},
+                ImVec4{0.000f, 0.522f, 0.561f, 1.0f},
+                ImVec4{0.561f, 0.337f, 0.000f, 1.0f},
+                ImVec4{0.102f, 0.337f, 0.722f, 1.0f},
+                ImVec4{0.243f, 0.478f, 0.102f, 1.0f},
+            },
+    };
     // Of one event connection after the other.
     static constexpr std::array event_colours{
         ImVec4{0.886f, 0.345f, 0.165f, 1.0f},
@@ -2144,7 +2167,8 @@ private:
                                    .channels = rows.visible_channels(),
                                    .rows = rows.visible_rows(),
                                    .microvolts_per_half_row = microvolts_per_half_row_of(stream),
-                                   .colour = trace_colour_of(signal),
+                                   .colours = trace_colours_of(signal),
+                                   .first_row = rows.first_visible,
                                });
             signal.noise.update(*signal.shown, {
                                                    .samples_back = samples_back_of(stream),
@@ -2159,8 +2183,13 @@ private:
         return mouse_place;
     }
 
-    [[nodiscard]] static ImVec4 trace_colour_of(const ShownSignal& signal) {
-        return is_filtered(signal) ? filtered_colour : SELECTED_COLOUR;
+    [[nodiscard]] static TraceColours trace_colours_of(const ShownSignal& signal) {
+        return is_filtered(signal) ? filtered_trace_colours : trace_colours;
+    }
+
+    // The colour that the trace of the channel whose panel is open has in its row.
+    [[nodiscard]] ImVec4 colour_of_picked_trace(const ShownConnection& stream) const {
+        return trace_colours_of(*stream.signal).of_row(picked_row_of(stream).value_or(0));
     }
 
     // Under the traces, so that a spike isn't hidden by its own mark.
@@ -2457,7 +2486,7 @@ private:
                     static_cast<float>(static_cast<double>(window.samples_before) / rate),
                 .seconds_after =
                     static_cast<float>(static_cast<double>(window.samples_after) / rate),
-                .trace_colour = trace_colour_of(*stream.signal),
+                .trace_colour = colour_of_picked_trace(stream),
                 .event_colour = connection.events->colour,
             });
         name_last_item_for_ui_driver({"viewer", "detections", events_name});
@@ -2489,7 +2518,7 @@ private:
         render_panel_title("Power (µV²/Hz) at each frequency (Hz)");
         render_spectrum(*spectrum_, {
                                         .width = std::floor(ImGui::GetContentRegionAvail().x),
-                                        .line_colour = trace_colour_of(*stream.signal),
+                                        .line_colour = colour_of_picked_trace(stream),
                                     });
     }
 

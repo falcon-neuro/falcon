@@ -724,12 +724,15 @@ def test_view_is_as_long_as_the_gpu_has_the_memory_for():
         run.show(48)
 
 
-def test_rows_fit_the_window_until_their_height_is_set():
+def test_rows_are_48_pixels_high_until_the_user_changes_them():
     with stand_in_run(samples(channels=8)) as run:
         run.start()
         run.switch()
         run.show(1000)
+        assert run.viewer()["row_height"] == 48
+        run.designer.click("viewer/fit_rows")
         fitting = run.viewer()["row_height"]
+        assert fitting > 48
         rows = run.designer.target("viewer/rows/signal")
         assert rows.bottom < 1000, "the last channel lies outside the window"
         run.set_slider("row_height", across=0.2)

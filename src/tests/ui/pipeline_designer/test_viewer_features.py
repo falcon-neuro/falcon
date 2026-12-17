@@ -2,6 +2,7 @@
 picture, each channel's noise, and the panel of one channel with its detections and its spectrum."""
 import math
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from stand_in_pipeline import SAMPLES_PER_SPIKE, SPIKE_MICROVOLTS, signal_microvolts
@@ -122,6 +123,40 @@ def test_many_samples_have_no_dots():
         assert {len(column) for column in RowsPicture(run, "signal").columns if column} == {1}
 
 
+def colour_of_trace(run, row, row_count):
+    """The colour that most of a row has besides its ground."""
+    rows = run.designer.target("viewer/rows/signal")
+    width, _, pixels = run.designer.pixels()
+    pitch = rows.height / row_count
+    top = round(rows.top + row * pitch) + 2
+    counts = Counter()
+    for down in range(top, top + round(pitch) - 5):
+        start = (down * width + round(rows.left) + LABEL_WIDTH) * 3
+        line = pixels[start:start + 600 * 3]
+        counts.update(line[place:place + 3] for place in range(0, len(line), 3))
+    return counts.most_common(2)[1][0]
+
+
+def test_six_colours_of_the_traces_take_turns_from_row_to_row():
+    with stand_in_run(samples(channels=14, microvolts=0.0)) as run:
+        run.start()
+        run.switch()
+        run.show(9500)
+        recorded = [colour_of_trace(run, row, 14) for row in range(14)]
+        assert len(set(recorded)) == 6
+        assert recorded == (recorded[:6] * 3)[:14]
+        # By the rows as they stand, not by the channels' numbers.
+        write_channels(run, "channel_order", "13-0")
+        assert [colour_of_trace(run, row, 14) for row in range(14)] == recorded
+        # No colour of a filtered signal is one of a recorded one.
+        write_band(run, "", "4000")
+        run.wait_until(lambda: run.connection("signal")["is_filtered"], "the filter")
+        run.designer.frames(3)
+        filtered = [colour_of_trace(run, row, 14) for row in range(14)]
+        assert filtered == (filtered[:6] * 3)[:14]
+        assert len(set(recorded + filtered)) == 12
+
+
 # ------------------------------------------------------------------ events on the traces
 
 
@@ -150,6 +185,10 @@ def test_events_are_marked_on_the_traces_of_the_signal_picked_for_them():
         run.start()
         run.switch()
         run.show(8500)
+        # Only the ticks of the rows in the window are counted.
+        run.designer.click("viewer/fit_rows")
+        run.designer.move_to(OUTSIDE_THE_ROWS)
+        run.designer.frames(3)
         unmarked = RowsPicture(run, "signal").columns
         other_unmarked = RowsPicture(run, "other").columns
         show_on(run, "spikes", "signal")
