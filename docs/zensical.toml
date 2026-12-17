@@ -47,7 +47,6 @@ repository = "https://github.com/falcon-neuro/falcon"
 
 [project.plugins.macros]
 on_error_fail = true
-include_dir = "../src/core"
 
 [project.theme]
 language = "en"

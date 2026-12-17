@@ -26,9 +26,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build Website
-        run: |
-          git clone https://github.com/falcon-eyrie/falcon-fklab-extensions.git --branch develop --depth 1 extensions/falcon-fklab-extensions
-          sh scripts/doc_gen.sh
+        run: sh scripts/doc_gen.sh
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

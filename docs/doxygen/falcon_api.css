@@ -12,3 +12,28 @@
 html.dark-mode #projectlogo .falcon-logo {
   background-color: #ffffff;
 }
+
+.for_developers {
+  margin: 24px 0 32px;
+  padding: 20px 24px 24px;
+  border: 1px solid var(--separator-color);
+  border-left: 6px solid var(--primary-color);
+  border-radius: var(--border-radius-medium);
+  background: var(--fragment-background);
+}
+
+.for_developers_text {
+  margin: 0 0 16px;
+  font-size: 1.1em;
+}
+
+/* !important, as the theme's colour of links has it too. */
+.contents .for_developers a.documentation_button {
+  display: inline-block;
+  padding: 8px 16px;
+  border-radius: var(--border-radius-small);
+  background: var(--primary-color);
+  color: #ffffff !important;
+  font-weight: 600;
+  text-decoration: none;
+}
