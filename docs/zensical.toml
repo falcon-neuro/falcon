@@ -18,6 +18,7 @@ nav = [
       "processors/capture.md",
       "processors/event_generator.md",
       "processors/event_logger.md",
+      "processors/file_streamer.md",
       "processors/fir_filter.md",
       "processors/iir_filter.md",
       "processors/latency_benchmark.md",
@@ -46,7 +47,6 @@ repository = "https://github.com/falcon-neuro/falcon"
 
 [project.plugins.macros]
 on_error_fail = true
-include_dir = "../src/core"
 
 [project.theme]
 language = "en"

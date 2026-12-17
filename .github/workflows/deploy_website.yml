@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - develop
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,16 +20,14 @@ jobs:
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.second_deployment.outputs.page_url }}
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Build Website
-        run: |
-          git clone https://github.com/falcon-eyrie/falcon-fklab-extensions.git --branch develop --depth 1 extensions/falcon-fklab-extensions
-          sh scripts/doc_gen.sh
+        run: sh scripts/doc_gen.sh
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -40,4 +39,15 @@ jobs:
 
       - name: Deploy to GitHub Pages
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      # GitHub sometimes doesn't find the artifact right after its upload.
+      - name: Wait before the second try
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 30
+
+      - name: Deploy to GitHub Pages, second try
+        id: second_deployment
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4

@@ -10,6 +10,16 @@
   {% endif %}
 {% endblock %}
 
+{# The theme titles the logo's link with the website's name, which shows as a tooltip. #}
+
+{% block header %}
+  {{ super() | replace(' title="' ~ config.site_name ~ '"', "") | safe }}
+{% endblock %}
+
+{% block site_nav %}
+  {{ super() | replace(' title="' ~ config.site_name ~ '"', "") | safe }}
+{% endblock %}
+
 {% block extrahead %}
   {% if page.meta and page.meta.description %}
     {% set description = page.meta.description %}

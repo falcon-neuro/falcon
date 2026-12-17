@@ -27,6 +27,7 @@
 #include <utility>
 #include <variant>
 #include <vector>
+#include "../common/choice_box.cpp"
 #include "../common/colours.cpp"
 #include "../common/crosshair_cursor.cpp"
 #include "../common/file_picker.cpp"
@@ -35,6 +36,7 @@
 #include "../common/instrument.cpp"
 #include "../common/remembered_values.cpp"
 #include "../common/shadow.cpp"
+#include "../common/text_field.cpp"
 #include "../machine_setup/machine_setup.cpp"
 #include "../signal_viewer/live_viewer.cpp"
 #include "../ui_driver/ui_driver_targets.cpp"
@@ -78,6 +80,20 @@ public:
         : remembered_(&remembered), machine_setup_(&machine_setup) {
         right_panel_width_ = remembered.number_or(right_panel_width_name, right_panel_width_);
         log_panel_height_ = remembered.number_or(log_panel_height_name, log_panel_height_);
+        const ViewerSettings viewer_defaults;
+        live_viewer_.set_settings({
+            .view_seconds = remembered.number_or(viewer_seconds_name, viewer_defaults.view_seconds),
+            .row_height = remembered.number_or(viewer_row_height_name, viewer_defaults.row_height),
+            .microvolts_per_half_row = remembered.numbers_beginning_with(viewer_microvolts_names),
+            .is_showing_events_on_traces =
+                remembered.number_or(viewer_events_on_traces_name, 1.0f) != 0.0f,
+            .signals_of_events = remembered.texts_beginning_with(viewer_signal_of_events_names),
+            .channel_orders = remembered.texts_beginning_with(viewer_channel_order_names),
+            .hidden_channels = remembered.texts_beginning_with(viewer_hidden_channels_names),
+            .picture_bands = remembered.texts_beginning_with(viewer_picture_band_names),
+            .milliseconds_around_events =
+                remembered.numbers_beginning_with(viewer_time_around_events_names),
+        });
         graph_ = std::move(pipeline.graph);
         directory_ = std::move(pipeline.directory);
         compiled_text_ = std::move(pipeline.compiled_text);
@@ -136,9 +152,13 @@ public:
 
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padding, padding));
         render_top_bar(pipeline_state, ImVec2(whole_space.x, bar_height));
+        live_viewer_.follow_run({
+            .is_on = is_run_on(pipeline_state.run),
+            .is_every_capture_built = pipeline_state.run == RunState::Running,
+        });
         if (is_viewer_shown_) {
             live_viewer_.render(ImVec2(whole_space.x, whole_space.y - bar_height - row_gap),
-                                directory_, is_run_on(pipeline_state.run));
+                                directory_);
         } else {
             render_below_top_bar(whole_space, bar_height, build_outcome);
         }
@@ -286,6 +306,18 @@ private:
     static constexpr float gap_above_small_key = 2.0f;
     static constexpr std::string_view right_panel_width_name = "right_panel_width";
     static constexpr std::string_view log_panel_height_name = "log_panel_height";
+    static constexpr std::string_view viewer_seconds_name = "viewer_seconds";
+    // The stream's name follows.
+    static constexpr std::string_view viewer_microvolts_names = "viewer_microvolts ";
+    static constexpr std::string_view viewer_row_height_name = "viewer_row_height";
+    static constexpr std::string_view viewer_events_on_traces_name = "viewer_events_on_traces";
+    // The connection's name follows, after its pipeline's folder.
+    static constexpr std::string_view viewer_signal_of_events_names = "viewer_signal_of_events ";
+    static constexpr std::string_view viewer_channel_order_names = "viewer_channel_order ";
+    static constexpr std::string_view viewer_hidden_channels_names = "viewer_hidden_channels ";
+    static constexpr std::string_view viewer_picture_band_names = "viewer_picture_band ";
+    static constexpr std::string_view viewer_time_around_events_names =
+        "viewer_milliseconds_around_events ";
     static constexpr float lowest_log_panel = 90.0f;
     static constexpr float lowest_cores_area = 200.0f;
     static constexpr std::size_t most_run_lines = 10'000;
@@ -352,7 +384,7 @@ private:
     static constexpr ImVec4 block_border_colour = CARD_BORDER_COLOUR;
     static constexpr ImVec4 block_separator_colour{0.910f, 0.875f, 0.776f, 1.0f};
     static constexpr ImVec4 hovered_row_colour = HOVERED_CARD_COLOUR;
-    static constexpr ImVec4 pressed_row_colour{0.839f, 0.918f, 0.886f, 1.0f};
+    static constexpr ImVec4 pressed_row_colour = PRESSED_CARD_COLOUR;
     static constexpr ImVec4 faint_colour = FAINT_TEXT_COLOUR;
     static constexpr ImVec4 samples_colour{0.122f, 0.373f, 0.659f, 1.0f};
     static constexpr ImVec4 events_colour{0.886f, 0.345f, 0.165f, 1.0f};
@@ -597,6 +629,7 @@ private:
                 .run_state = run_state_name(pipeline_state.run),
                 .bar_text = bar_state_of(pipeline_state).text,
                 .run_lines = &run_lines_,
+                .viewer_as_json = is_viewer_shown_ ? live_viewer_.state_as_json() : "null",
             }));
     }
 
@@ -609,14 +642,35 @@ private:
         return written.has_value() && *written == compiled_text_;
     }
 
-    // Has the panels' sizes remembered once the user has let go of an edge, not at every step of
-    // a drag.
+    // Has the panels' sizes and the viewer's settings remembered once the user has let go of an
+    // edge or a slider, not at every step of a drag.
     void remember_panel_sizes() {
         if (remembered_ == nullptr || ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             return;
         }
         remembered_->remember_number(right_panel_width_name, right_panel_width_);
         remembered_->remember_number(log_panel_height_name, log_panel_height_);
+        const ViewerSettings& viewer_settings = live_viewer_.settings();
+        remembered_->remember_number(viewer_seconds_name, viewer_settings.view_seconds);
+        remembered_->remember_number(viewer_row_height_name, viewer_settings.row_height);
+        for (const auto& [stream_name, microvolts] : viewer_settings.microvolts_per_half_row) {
+            remembered_->remember_number(std::format("{}{}", viewer_microvolts_names, stream_name),
+                                         microvolts);
+        }
+        remembered_->remember_number(viewer_events_on_traces_name,
+                                     viewer_settings.is_showing_events_on_traces ? 1.0f : 0.0f);
+        remembered_->remember_texts_beginning_with(viewer_signal_of_events_names,
+                                                   viewer_settings.signals_of_events);
+        remembered_->remember_texts_beginning_with(viewer_channel_order_names,
+                                                   viewer_settings.channel_orders);
+        remembered_->remember_texts_beginning_with(viewer_hidden_channels_names,
+                                                   viewer_settings.hidden_channels);
+        remembered_->remember_texts_beginning_with(viewer_picture_band_names,
+                                                   viewer_settings.picture_bands);
+        for (const auto& [events_name, milliseconds] : viewer_settings.milliseconds_around_events) {
+            remembered_->remember_number(
+                std::format("{}{}", viewer_time_around_events_names, events_name), milliseconds);
+        }
     }
 
     // Starts the directory's executable beside this thread. Its lines take the place of the last
@@ -2568,25 +2622,6 @@ private:
         ImGui::PopStyleColor(3);
     }
 
-    // Gives ImGui a larger buffer when the text that a field edits, a std::string, outgrows it.
-    static int grow_edited_text(ImGuiInputTextCallbackData* data) {
-        if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-            auto* edited_text = static_cast<std::string*>(data->UserData);
-            edited_text->resize(static_cast<std::size_t>(data->BufTextLen));
-            data->Buf = edited_text->data();
-        }
-        return 0;
-    }
-
-    // A text field that edits a string of any length. Returns whether its text was changed.
-    static bool render_text_field(const char* label, std::string& text) {
-        const bool is_changed =
-            ImGui::InputText(label, text.data(), text.capacity() + 1,
-                             ImGuiInputTextFlags_CallbackResize, grow_edited_text, &text);
-        draw_last_item_as_sunken();
-        return is_changed;
-    }
-
     // A text field of several lines, as wide as there is room and as tall as its text. Returns
     // whether its text was changed.
     static bool render_lines_field(const char* label, std::string& text) {
@@ -2636,44 +2671,19 @@ private:
 
     // A list to choose one of an option's values from, for an option whose type is a fixed list
     // of values. The option's value stays as it is written in pipeline.cpp.
-    static void render_choice_box(const OptionDescription& option, std::string& value) {
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, block_colour);
-        ImGui::PushStyleColor(ImGuiCol_Border, block_border_colour);
-        ImGui::PushStyleColor(ImGuiCol_Header, pressed_row_colour);
-        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, hovered_row_colour);
-        ImGui::PushStyleColor(ImGuiCol_HeaderActive, pressed_row_colour);
-        ImGui::PushStyleColor(ImGuiCol_Button, input_hovered_colour);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, input_active_colour);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
-        // Where the box will stand, and the panel's drawing: while the list is open, the window
-        // being drawn is the list's.
-        const ImVec2 box_top_left = ImGui::GetCursorScreenPos();
-        const ImVec2 box_size(ImGui::CalcItemWidth(), ImGui::GetFrameHeight());
-        ImDrawList* panel_draw_list = ImGui::GetWindowDrawList();
-        // ImGui's own arrow button is left out: a chevron stands at the box's right end.
-        const bool is_list_open = ImGui::BeginCombo("##value", shown_choice(value).c_str(),
-                                                    ImGuiComboFlags_NoArrowButton);
-        draw_last_item_as_sunken();
-        const char* chevron = icon("arrow-down-s-line");
-        const ImVec2 chevron_size = ImGui::CalcTextSize(chevron);
-        panel_draw_list->AddText(
-            ImVec2(box_top_left.x + box_size.x - ImGui::GetStyle().FramePadding.x - chevron_size.x,
-                   box_top_left.y + ((box_size.y - chevron_size.y) / 2.0f)),
-            ImGui::GetColorU32(faint_colour), chevron);
-        if (is_list_open) {
-            for (const char* choice : option.choices) {
-                const std::string choice_shown = shown_choice(choice);
-                if (ImGui::Selectable(choice_shown.c_str(), value == choice)) {
-                    value = choice;
-                }
-                name_last_item_for_ui_driver(
-                    {"options_panel", "choice", option.name, choice_shown});
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::PopStyleVar(2);
-        ImGui::PopStyleColor(7);
+    static void render_choices_of_option(const OptionDescription& option, std::string& value) {
+        const std::string shown_now = shown_choice(value);
+        render_choice_box({.label = "##value", .shown_choice = shown_now.c_str()},
+                          [&option, &value] {
+                              for (const char* choice : option.choices) {
+                                  const std::string choice_shown = shown_choice(choice);
+                                  if (ImGui::Selectable(choice_shown.c_str(), value == choice)) {
+                                      value = choice;
+                                  }
+                                  name_last_item_for_ui_driver(
+                                      {"options_panel", "choice", option.name, choice_shown});
+                              }
+                          });
     }
 
     // What a number box is called to the UI's driver, e.g. "options_panel/input" and
@@ -2696,7 +2706,7 @@ private:
     [[nodiscard]] static bool render_value_input(const OptionDescription& option,
                                                  std::string& value) {
         if (!option.choices.empty()) {
-            render_choice_box(option, value);
+            render_choices_of_option(option, value);
             return false;
         }
         if (is_decimal_option(option)) {

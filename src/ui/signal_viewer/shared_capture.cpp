@@ -92,6 +92,28 @@ public:
         return std::atomic_ref<std::uint64_t>(*count_address).load(std::memory_order_acquire);
     }
 
+    // The oldest record of the slot that its ring still holds whole. Record n shares its place with
+    // record n + ring_records, which Capture may be writing as long as the count is
+    // n + ring_records.
+    [[nodiscard]] std::uint64_t oldest_intact_number(std::size_t slot_index) const {
+        return oldest_intact_at(count(slot_index), slots_[slot_index].ring_records);
+    }
+
+    // The number of the latest sample of a slot of samples; none before the first.
+    [[nodiscard]] std::optional<std::uint64_t> last_sample_number(std::size_t slot_index) const {
+        const std::uint64_t record_count = count(slot_index);
+        if (record_count == 0) {
+            return std::nullopt;
+        }
+        const SharedSlot& slot = slots_[slot_index];
+        const std::size_t place = (record_count - 1) % slot.ring_records;
+        std::uint64_t sample_number = 0;
+        std::memcpy(&sample_number,
+                    mapping_.get() + slot.records_offset + (place * slot.record_bytes),
+                    sizeof(sample_number));
+        return sample_number;
+    }
+
     // Copies into `records` the slot's records from number `next_number` to the latest, and moves
     // `next_number` past them. Capture never waits, so the oldest of them may be overwritten
     // while they are copied: those are dropped and counted as lost, as are records that were
@@ -105,11 +127,8 @@ public:
         if (count_before <= next_number) {
             return {.first_number = next_number, .record_count = 0, .lost_count = 0};
         }
-        // Record n shares its place with record n + ring_records, which Capture may be writing
-        // as long as the count is n + ring_records.
-        const std::uint64_t oldest_intact =
-            count_before >= ring_records ? count_before - ring_records + 1 : 0;
-        const std::uint64_t first_number = std::max(next_number, oldest_intact);
+        const std::uint64_t first_number =
+            std::max(next_number, oldest_intact_at(count_before, ring_records));
         const auto copied_count = static_cast<std::size_t>(count_before - first_number);
         records.resize(copied_count * slot.record_bytes);
         const std::size_t first_place = first_number % ring_records;
@@ -122,10 +141,9 @@ public:
                     (copied_count - count_to_ring_end) * slot.record_bytes);
         // The copy above must be done before the count is read again.
         std::atomic_thread_fence(std::memory_order_acquire);
-        const std::uint64_t count_after = count(slot_index);
-        const std::uint64_t oldest_intact_after =
-            count_after >= ring_records ? count_after - ring_records + 1 : 0;
-        const std::uint64_t kept_first_number = std::max(first_number, oldest_intact_after);
+        const std::uint64_t kept_first_number =
+            std::min(std::max(first_number, oldest_intact_at(count(slot_index), ring_records)),
+                     count_before);
         const auto dropped_count = static_cast<std::size_t>(kept_first_number - first_number);
         records.erase(records.begin(), records.begin() + static_cast<std::ptrdiff_t>(
                                                              dropped_count * slot.record_bytes));
@@ -154,6 +172,11 @@ private:
     Mapping mapping_;
     std::size_t byte_count_ = 0;
     std::vector<SharedSlot> slots_;
+
+    [[nodiscard]] static std::uint64_t oldest_intact_at(std::uint64_t record_count,
+                                                        std::uint64_t ring_records) {
+        return record_count >= ring_records ? record_count - ring_records + 1 : 0;
+    }
 
     SharedCapture(std::string name, Mapping mapping, std::size_t byte_count)
         : name_(std::move(name)), mapping_(std::move(mapping)), byte_count_(byte_count) {}

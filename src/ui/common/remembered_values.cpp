@@ -1,8 +1,11 @@
 #pragma once
 #include <charconv>
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <format>
+#include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -58,6 +61,43 @@ public:
         return found->second;
     }
 
+    // The numbers whose names begin so, by the rest of their names.
+    [[nodiscard]] std::map<std::string, float, std::less<>> numbers_beginning_with(
+        std::string_view beginning) const {
+        std::map<std::string, float, std::less<>> numbers;
+        for (auto found = values_.lower_bound(beginning);
+             found != values_.end() && found->first.starts_with(beginning); ++found) {
+            const float number = number_or(found->first, std::numeric_limits<float>::quiet_NaN());
+            if (!std::isnan(number)) {
+                numbers.emplace(found->first.substr(beginning.size()), number);
+            }
+        }
+        return numbers;
+    }
+
+    // The texts whose names begin so, by the rest of their names.
+    using Texts = std::map<std::string, std::string, std::less<>>;
+    [[nodiscard]] Texts texts_beginning_with(std::string_view beginning) const {
+        Texts texts;
+        for (auto found = values_.lower_bound(beginning);
+             found != values_.end() && found->first.starts_with(beginning); ++found) {
+            texts.emplace(found->first.substr(beginning.size()), found->second);
+        }
+        return texts;
+    }
+
+    // Notes these texts, and forgets every other one whose name begins so.
+    void remember_texts_beginning_with(std::string_view beginning, const Texts& texts) {
+        for (const auto& [name, text] : texts_beginning_with(beginning)) {
+            if (!texts.contains(name)) {
+                forget(std::format("{}{}", beginning, name));
+            }
+        }
+        for (const auto& [name, text] : texts) {
+            remember_text(std::format("{}{}", beginning, name), text);
+        }
+    }
+
     // Notes the number of this name, and has the file written if that changed it.
     void remember_number(std::string_view name, float value) {
         remember_text(name, std::format("{}", value));
@@ -65,9 +105,11 @@ public:
 
     // Notes the text of this name, and has the file written if that changed it. A text that a
     // line of the file can't hold isn't noted: an empty one, one of several lines, or one that
-    // starts with a space, which reading the line back would drop.
+    // starts with a space, which reading the line back would drop. Nor is a name with a colon or
+    // of several lines.
     void remember_text(std::string_view name, std::string_view text) {
-        if (text.empty() || text.contains('\n') || text.starts_with(' ')) {
+        if (text.empty() || text.contains('\n') || text.starts_with(' ') || name.contains(':') ||
+            name.contains('\n')) {
             return;
         }
         const auto found = values_.find(name);

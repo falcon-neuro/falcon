@@ -1,183 +1,276 @@
 #pragma once
+#include <imgui.h>
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <optional>
 #include <span>
+#include <utility>
+#include <vector>
 #include "glad/gl.h"
-#include "imgui.h"
-#include "signal_renderer.cpp"
+#include "gpu_buffer.cpp"
+#include "shader_programs.cpp"
+#include "signal_history.cpp"
+#include "view_columns.cpp"
 
-// Draws the channels of one sample stream as Capture shares it, on the GPU: a compute pass puts
-// each new record's values into a history per channel, which holds the last history_samples
-// samples, sample n at place n modulo history_samples, so it is written over from its start again
-// once full, as an oscilloscope sweeps; a second pass reduces each column of pixels to its lowest
-// and highest value, drawn as a bar. The place follows from the sample number alone, so streams of
-// one clock and one rate line up, as do the events that carry its numbers.
+// How a shader reads the samples in view: by their places in the sweep, from 0 to the view's end.
+// Goes after HISTORY_SHADER_PART.
+inline constexpr const char* VIEW_SHADER_PART = R"glsl(
+uniform int u_view_samples;
+uniform int u_next_place;
+float value_at(int channel, int place) {
+    int age = u_next_place - 1 - place;
+    if (age < 0) age += u_view_samples;
+    return value_before_last(channel, age);
+}
+)glsl";
 
-// What the history holds where no sample came. The shaders below take any value from 3.0e38 on as
-// this one.
-constexpr float NO_SAMPLE = 3.4e38f;
+// The channel that each row shows.
+inline constexpr const char* ROWS_SHADER_PART = R"glsl(
+layout(std430, binding = 3) readonly buffer RowChannels { int row_channels[]; };
+)glsl";
 
-// A record is its sample number, two words, the lower first, then one float per channel. Numbers
-// are told apart by their lower word alone, whose differences are right across its overflow. The
-// places of samples that were lost before a record are emptied, or they would keep showing what
-// the sweep before left there.
-constexpr const char* SCATTER_RECORDS_SHADER = R"glsl(
-#version 460 core
+// The trace runs straight from each sample to the next, so a column takes in, besides its own
+// samples, the trace's values at its two edges. Two columns that meet share the value at their
+// edge, so what they draw touches however steep the trace is. No line leads to or from a lost
+// sample, nor from the latest sample to the one at the place after it, which is the oldest. A
+// column that has both shows the latest alone.
+inline constexpr const char* REDUCE_COLUMNS_SHADER = R"glsl(
 layout(local_size_x = 64, local_size_y = 1) in;
-layout(std430, binding = 0) readonly buffer Records { uint record_words[]; };
-layout(std430, binding = 1) writeonly buffer History { float history[]; };
-uniform int u_record_count;
-uniform int u_channels;
-uniform int u_history_samples;
-uniform uint u_number_before;
-uniform uint u_last_number;
-uniform int u_last_place;
-bool is_in_history(uint number) {
-    return u_last_number - number < uint(u_history_samples);
+layout(std430, binding = 2) writeonly buffer Columns { vec2 columns[]; };
+uniform int u_width;
+uniform int u_first_column;
+uniform int u_column_count;
+uniform int u_row_count;
+float lowest = 3.4e38;
+float highest = -3.4e38;
+void take(float value) {
+    lowest = min(lowest, value);
+    highest = max(highest, value);
 }
-int place_of(uint number) {
-    int age = int(u_last_number - number);
-    return (u_last_place + u_history_samples - age) % u_history_samples;
+// A column of a long view has hundreds of samples. Read one by one, each would wait for the one
+// before: values that don't depend on one another are fetched together.
+vec4 four_values_from(int channel, int place) {
+    return vec4(value_at(channel, place), value_at(channel, place + 1),
+                value_at(channel, place + 2), value_at(channel, place + 3));
+}
+void take_four(vec4 values) {
+    vec2 lower = min(values.xy, values.zw);
+    lowest = min(lowest, min(lower.x, lower.y));
+    values = mix(values, vec4(-3.4e38), greaterThanEqual(values, vec4(3.0e38)));
+    vec2 higher = max(values.xy, values.zw);
+    highest = max(highest, max(higher.x, higher.y));
+}
+void take_between_samples(int channel, int place, float part_of_the_way) {
+    int place_after = place + 1 == u_view_samples ? 0 : place + 1;
+    if (place_after == u_next_place) return;
+    float value = value_at(channel, place);
+    float value_after = value_at(channel, place_after);
+    if (!is_sample(value) || !is_sample(value_after)) return;
+    take(mix(value, value_after, part_of_the_way));
 }
 void main() {
-    int record_index = int(gl_GlobalInvocationID.x);
-    int channel = int(gl_GlobalInvocationID.y);
-    if (record_index >= u_record_count || channel >= u_channels) return;
-    int words_per_record = 2 + u_channels;
-    int record_start = record_index * words_per_record;
-    uint number = record_words[record_start];
-    if (!is_in_history(number)) return;
-    int channel_start = channel * u_history_samples;
-    history[channel_start + place_of(number)] = uintBitsToFloat(record_words[record_start + 2 + channel]);
-    uint number_before = record_index == 0 ? u_number_before : record_words[record_start - words_per_record];
-    for (uint lost = number - 1u; lost != number_before && is_in_history(lost); --lost) {
-        history[channel_start + place_of(lost)] = 3.4e38;
+    int column = u_first_column + int(gl_GlobalInvocationID.x);
+    int row = int(gl_GlobalInvocationID.y);
+    if (int(gl_GlobalInvocationID.x) >= u_column_count || row >= u_row_count) return;
+    int channel = row_channels[row];
+    float samples_per_column = float(u_view_samples) / float(u_width);
+    float left_edge = float(column) * samples_per_column;
+    float right_edge = float(column + 1) * samples_per_column;
+    int first = min(int(ceil(left_edge)), u_view_samples);
+    int end = min(int(ceil(right_edge)), u_view_samples);
+    if (first < u_next_place && u_next_place < end) end = u_next_place;
+    int place = first;
+    for (; place + 16 <= end; place += 16) {
+        take_four(four_values_from(channel, place));
+        take_four(four_values_from(channel, place + 4));
+        take_four(four_values_from(channel, place + 8));
+        take_four(four_values_from(channel, place + 12));
     }
+    for (; place < end; ++place) {
+        float value = value_at(channel, place);
+        if (is_sample(value)) take(value);
+    }
+    if (first > 0) take_between_samples(channel, first - 1, left_edge - float(first - 1));
+    if (end > 0) take_between_samples(channel, end - 1, right_edge - float(end - 1));
+    columns[row * u_width + column] = vec2(lowest, highest);
 }
 )glsl";
 
-// The bar of a column is the pixels between its highest and its lowest value, counted from the
-// row's top, a higher value higher up. A few columns after the latest sample stay empty, where
-// the sweep is.
-constexpr const char* REDUCE_COLUMNS_SHADER = R"glsl(
-#version 460 core
-layout(local_size_x = 256, local_size_y = 1) in;
-layout(std430, binding = 1) readonly buffer History { float history[]; };
-layout(std430, binding = 2) writeonly buffer Bars { vec2 bars[]; };
-uniform int u_history_samples;
-uniform int u_channels;
+// A rectangle for each row. No vertex buffer: gl_VertexID picks the corner of a row,
+// gl_InstanceID the row.
+inline constexpr const char* ROW_VERTEX_SHADER = R"glsl(
 uniform int u_width;
-uniform int u_write_position;
-uniform float u_microvolts_per_half_row;
 uniform float u_row_height;
-void main() {
-    int column = int(gl_GlobalInvocationID.x);
-    int channel = int(gl_GlobalInvocationID.y);
-    if (column >= u_width || channel >= u_channels) return;
-    float samples_per_column = float(u_history_samples) / float(u_width);
-    int first = clamp(int(float(column) * samples_per_column), 0, u_history_samples - 1);
-    int end = clamp(int(float(column + 1) * samples_per_column), first + 1, u_history_samples);
-    float lowest = 3.4e38;
-    float highest = -3.4e38;
-    for (int place = first; place < end; ++place) {
-        float value = history[channel * u_history_samples + place];
-        if (value >= 3.0e38) continue;
-        lowest = min(lowest, value);
-        highest = max(highest, value);
-    }
-    float half_row = 0.5 * u_row_height;
-    float top = clamp(half_row - (highest / u_microvolts_per_half_row * half_row), 0.0, u_row_height - 1.0);
-    float bottom = clamp(half_row - (lowest / u_microvolts_per_half_row * half_row), 0.0, u_row_height - 1.0);
-    int sweep_column = int(float(u_write_position) / samples_per_column);
-    bool is_in_sweep_gap = column >= sweep_column && column < sweep_column + 4;
-    bool is_empty = is_in_sweep_gap || lowest > highest;
-    bars[channel * u_width + column] = is_empty ? vec2(0.0, -1.0) : vec2(floor(top), floor(bottom));
-}
-)glsl";
-
-// No vertex buffer: gl_VertexID picks the column and the corner of its bar, gl_InstanceID the
-// channel.
-constexpr const char* TRACE_VERTEX_SHADER = R"glsl(
-#version 460 core
-layout(std430, binding = 2) readonly buffer Bars { vec2 bars[]; };
-uniform int u_width;
-uniform int u_first_channel;
 uniform vec2 u_origin;
 uniform float u_row_pitch;
-uniform vec2 u_display_position;
-uniform vec2 u_display_size;
-const vec2 corners[6] = vec2[6](vec2(0, 0), vec2(1, 0), vec2(0, 1),
-                                vec2(0, 1), vec2(1, 0), vec2(1, 1));
+out vec2 place_in_row;
+flat out int row;
 void main() {
-    int column = gl_VertexID / 6;
-    vec2 corner = corners[gl_VertexID % 6];
-    vec2 bar = bars[(u_first_channel + gl_InstanceID) * u_width + column];
-    float pixel_x = u_origin.x + float(column) + corner.x;
-    float pixel_y = u_origin.y + (float(gl_InstanceID) * u_row_pitch) + mix(bar.x, bar.y + 1.0, corner.y);
-    vec2 device = ((vec2(pixel_x, pixel_y) - u_display_position) / u_display_size * 2.0) - 1.0;
-    gl_Position = vec4(device.x, -device.y, 0.0, 1.0);
+    row = gl_InstanceID;
+    place_in_row = corners[gl_VertexID] * vec2(float(u_width), u_row_height);
+    gl_Position =
+        position_of_pixel(u_origin + vec2(0.0, float(row) * u_row_pitch) + place_in_row);
 }
 )glsl";
 
-constexpr const char* TRACE_FRAGMENT_SHADER = R"glsl(
-#version 460 core
-uniform vec4 u_colour;
+// Of each column, the pixels between its highest and its lowest value are the trace's, a higher
+// value higher up. A few columns after the latest sample stay empty, where the sweep is. A row is
+// drawn whole and its pixels picked here, rather than one bar for each column: the rows of a probe
+// have more columns together than the window has pixels.
+//
+// A view of fewer samples than columns shows the lines between its samples with smooth edges, from
+// the samples themselves, and a dot on each sample once there is room between two. There, places
+// go on past the view's end where the sweep's columns are turned: place u_view_samples is place 0
+// again. A view that doesn't sweep begins with the line from the sample before its oldest one,
+// which would else stand alone at the end of an empty stretch.
+inline constexpr const char* TRACE_FRAGMENT_SHADER = R"glsl(
+layout(std430, binding = 2) readonly buffer Columns { vec2 columns[]; };
+uniform int u_width;
+uniform int u_first_column;
+uniform int u_sweep_column;
+uniform int u_is_smooth;
+uniform int u_first_place_shown;
+uniform int u_last_place_shown;
+uniform int u_last_place_with_dot;
+uniform float u_microvolts_per_half_row;
+uniform float u_row_height;
+const int trace_colour_count = 6;
+uniform vec4 u_colours[trace_colour_count];
+uniform int u_first_row;
+in vec2 place_in_row;
+flat in int row;
 out vec4 fragment_colour;
+const int sweep_gap_columns = 4;
+const float half_line_width = 0.75;
+const float largest_dot_radius = 3.0;
+float height_of(float value) {
+    float half_row = 0.5 * u_row_height;
+    return half_row - (value / u_microvolts_per_half_row * half_row);
+}
+float pixel_of(float value) {
+    return floor(clamp(height_of(value), 0.0, u_row_height - 1.0));
+}
+float distance_to_line(vec2 point, vec2 start, vec2 end) {
+    vec2 along = end - start;
+    float share = clamp(dot(point - start, along) / dot(along, along), 0.0, 1.0);
+    return distance(point, start + share * along);
+}
+float smooth_coverage() {
+    vec2 point = vec2(place_in_row.x + float(u_first_column), place_in_row.y);
+    float pixels_per_sample = float(u_width) / float(u_view_samples);
+    float dot_radius = min(min(0.3 * pixels_per_sample, 0.125 * u_row_height), largest_dot_radius);
+    float reach = largest_dot_radius + 0.5;
+    int first = max(int(floor((point.x - reach) / pixels_per_sample)), u_first_place_shown);
+    int last = min(int(ceil((point.x + reach) / pixels_per_sample)), u_last_place_shown);
+    bool is_sweeping = u_sweep_column < u_width;
+    float to_line = 1.0e9;
+    float to_dot = 1.0e9;
+    bool has_sample_before = false;
+    vec2 sample_before = vec2(0.0);
+    for (int shown_place = first; shown_place <= last; ++shown_place) {
+        int place = shown_place >= u_view_samples ? shown_place - u_view_samples : shown_place;
+        float value = is_sweeping
+                          ? value_at(row_channels[row], place)
+                          : value_before_last(row_channels[row], u_last_place_shown - shown_place);
+        if (!is_sample(value)) {
+            has_sample_before = false;
+            continue;
+        }
+        vec2 sample_here = vec2(float(shown_place) * pixels_per_sample, height_of(value));
+        // The sweep's gap begins at the oldest sample. Left of it, that sample's dot and the rounded
+        // end of its line would stand alone.
+        if (is_sweeping && place == u_next_place && point.x < sample_here.x) break;
+        if (shown_place <= u_last_place_with_dot) {
+            to_dot = min(to_dot, distance(point, sample_here));
+        }
+        if (has_sample_before && !(is_sweeping && place == u_next_place)) {
+            to_line = min(to_line, distance_to_line(point, sample_before, sample_here));
+            // A trace that leaves its row runs along the row's edge.
+            float share = (point.x - sample_before.x) / (sample_here.x - sample_before.x);
+            if (share >= 0.0 && share <= 1.0) {
+                float height = mix(sample_before.y, sample_here.y, share);
+                float shown_height = clamp(height, half_line_width, u_row_height - half_line_width);
+                if (height != shown_height) to_line = min(to_line, abs(point.y - shown_height));
+            }
+        }
+        has_sample_before = true;
+        sample_before = sample_here;
+    }
+    return max(clamp(half_line_width + 0.5 - to_line, 0.0, 1.0),
+               dot_radius > half_line_width ? clamp(dot_radius + 0.5 - to_dot, 0.0, 1.0) : 0.0);
+}
+vec4 colour_of_row() {
+    return u_colours[(u_first_row + row) % trace_colour_count];
+}
 void main() {
-    fragment_colour = u_colour;
+    int column = clamp(int(place_in_row.x), 0, u_width - 1);
+    if (column >= u_sweep_column && column < u_sweep_column + sweep_gap_columns) discard;
+    if (u_is_smooth != 0) {
+        float coverage = smooth_coverage();
+        if (coverage <= 0.0) discard;
+        vec4 colour = colour_of_row();
+        fragment_colour = vec4(colour.rgb, colour.a * coverage);
+        return;
+    }
+    vec2 lowest_and_highest = columns[row * u_width + (column + u_first_column) % u_width];
+    if (lowest_and_highest.x > lowest_and_highest.y) discard;
+    float pixel = floor(place_in_row.y);
+    if (pixel < pixel_of(lowest_and_highest.y) || pixel > pixel_of(lowest_and_highest.x)) discard;
+    fragment_colour = colour_of_row();
 }
 )glsl";
 
+// Where the rows of a picture lie, whose channels are drawn one below the other.
+struct RowsOnScreen {
+    ImVec2 origin;  // the top left of the first row drawn
+    float row_height = 0.0f;
+    float row_pitch = 0.0f;  // from one row's top to the next one's
+};
+
+// The colours of a signal's traces, one for each row and then from the first again, so that a trace
+// stands out from its neighbours.
+struct TraceColours {
+    static constexpr std::size_t trace_colour_count = 6;
+
+    std::array<ImVec4, trace_colour_count> in_turn;
+
+    // `row` is counted from the signal's first one, in view or not.
+    [[nodiscard]] const ImVec4& of_row(int row) const {
+        return in_turn[static_cast<std::size_t>(row) % trace_colour_count];
+    }
+};
+
+// Draws a stream's history, a row for each channel asked for.
 class TraceRenderer {
 public:
-    // The widest view, in pixels, that the bars have room for.
+    // The widest view, in pixels.
     static constexpr int widest_view = 8192;
 
-    // Named, so that a caller can't swap the two.
-    struct Stream {
-        std::size_t channels = 0;
-        // The most records add_records() is given at once.
-        std::size_t largest_upload = 0;
-    };
-
-    explicit TraceRenderer(Stream stream)
-        : channels_(stream.channels),
-          largest_upload_(std::max<std::size_t>(stream.largest_upload, 1)) {
-        scatter_program_ =
-            SignalShaders::compile_shader_program(SCATTER_RECORDS_SHADER, GL_COMPUTE_SHADER);
-        reduce_program_ =
-            SignalShaders::compile_shader_program(REDUCE_COLUMNS_SHADER, GL_COMPUTE_SHADER);
-        draw_program_ = SignalShaders::compile_render_program({
-            .vertex = TRACE_VERTEX_SHADER,
-            .fragment = TRACE_FRAGMENT_SHADER,
-        });
-        glGenBuffers(1, &records_buffer_);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, records_buffer_);
-        glBufferData(GL_SHADER_STORAGE_BUFFER,
-                     static_cast<GLsizeiptr>(largest_upload_ * record_bytes()), nullptr,
-                     GL_STREAM_DRAW);
-        glGenBuffers(1, &history_buffer_);
-        glGenBuffers(1, &bars_buffer_);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, bars_buffer_);
-        glBufferData(
-            GL_SHADER_STORAGE_BUFFER,
-            static_cast<GLsizeiptr>(std::size_t{widest_view} * channels_ * 2 * sizeof(float)),
-            nullptr, GL_DYNAMIC_DRAW);
+    TraceRenderer()
+        : reduce_program_({
+              SHADER_VERSION,
+              HISTORY_SHADER_PART,
+              VIEW_SHADER_PART,
+              ROWS_SHADER_PART,
+              REDUCE_COLUMNS_SHADER,
+          }),
+          draw_program_(DrawingShaders{
+              .vertex = {SHADER_VERSION, WINDOW_SHADER_PART, ROW_VERTEX_SHADER},
+              .fragment =
+                  {
+                      SHADER_VERSION,
+                      HISTORY_SHADER_PART,
+                      VIEW_SHADER_PART,
+                      ROWS_SHADER_PART,
+                      TRACE_FRAGMENT_SHADER,
+                  },
+          }) {
         glGenVertexArrays(1, &empty_vertex_array_);
     }
-
-    ~TraceRenderer() {
-        glDeleteBuffers(1, &records_buffer_);
-        glDeleteBuffers(1, &history_buffer_);
-        glDeleteBuffers(1, &bars_buffer_);
-        glDeleteVertexArrays(1, &empty_vertex_array_);
-        glDeleteProgram(scatter_program_);
-        glDeleteProgram(reduce_program_);
-        glDeleteProgram(draw_program_);
-    }
+    ~TraceRenderer() { glDeleteVertexArrays(1, &empty_vertex_array_); }
 
     TraceRenderer(const TraceRenderer&) = delete;
     TraceRenderer& operator=(const TraceRenderer&) = delete;
@@ -186,187 +279,261 @@ public:
 
     // Whether every shader compiled, without which nothing is drawn.
     [[nodiscard]] bool is_usable() const {
-        return scatter_program_ != 0 && reduce_program_ != 0 && draw_program_ != 0;
-    }
-
-    // Empties the history, which then holds this many samples of each channel.
-    void set_history_samples(std::size_t history_samples) {
-        history_samples_ = std::max<std::size_t>(history_samples, 1);
-        last_sample_number_.reset();
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, history_buffer_);
-        glBufferData(GL_SHADER_STORAGE_BUFFER,
-                     static_cast<GLsizeiptr>(channels_ * history_samples_ * sizeof(float)), nullptr,
-                     GL_DYNAMIC_DRAW);
-        glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32F, GL_RED, GL_FLOAT, &NO_SAMPLE);
-    }
-
-    [[nodiscard]] std::size_t history_samples() const { return history_samples_; }
-
-    // The number of the latest sample the history holds; none while it is empty.
-    [[nodiscard]] std::optional<std::uint64_t> last_sample_number() const {
-        return last_sample_number_;
-    }
-
-    // Records laid out as Capture shares them, one after the other.
-    void add_records(std::span<const std::byte> records, std::size_t record_count) {
-        if (!is_usable() || history_samples_ == 0 || record_count == 0) {
-            return;
-        }
-        // Only the latest that the history has room for would remain.
-        const std::size_t kept_count = std::min({record_count, history_samples_, largest_upload_});
-        const std::size_t skipped_count = record_count - kept_count;
-        const std::uint64_t number_before =
-            skipped_count > 0 ? sample_number_of(records, skipped_count - 1)
-                              : last_sample_number_.value_or(sample_number_of(records, 0) - 1);
-        const std::uint64_t last_number = sample_number_of(records, record_count - 1);
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, records_buffer_);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
-                        static_cast<GLsizeiptr>(kept_count * record_bytes()),
-                        records.subspan(skipped_count * record_bytes()).data());
-        glUseProgram(scatter_program_);
-        glUniform1i(glGetUniformLocation(scatter_program_, "u_record_count"),
-                    static_cast<GLint>(kept_count));
-        glUniform1i(glGetUniformLocation(scatter_program_, "u_channels"),
-                    static_cast<GLint>(channels_));
-        glUniform1i(glGetUniformLocation(scatter_program_, "u_history_samples"),
-                    static_cast<GLint>(history_samples_));
-        glUniform1ui(glGetUniformLocation(scatter_program_, "u_number_before"),
-                     static_cast<GLuint>(number_before));
-        glUniform1ui(glGetUniformLocation(scatter_program_, "u_last_number"),
-                     static_cast<GLuint>(last_number));
-        glUniform1i(glGetUniformLocation(scatter_program_, "u_last_place"),
-                    static_cast<GLint>(last_number % history_samples_));
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, records_buffer_);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, history_buffer_);
-        constexpr std::size_t records_per_group = 64;
-        glDispatchCompute(
-            static_cast<GLuint>((kept_count + records_per_group - 1) / records_per_group),
-            static_cast<GLuint>(channels_), 1);
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-        last_sample_number_ = last_number;
+        return reduce_program_.is_usable() && draw_program_.is_usable();
     }
 
     // Named, so that a caller can't swap two of them.
     struct View {
         int width = 0;  // pixels
-        float row_height = 0.0f;
+        std::size_t samples = 0;
+        bool is_sweeping = true;
+        // How many samples the view's latest one lies before the history's, as far as the history
+        // reaches. Only for a view that doesn't sweep.
+        std::uint64_t samples_back = 0;
+        std::span<const int> channels;  // of the rows, from the top
+        RowsOnScreen rows;
         // What the distance from a row's middle to its top stands for.
         float microvolts_per_half_row = 0.0f;
+        TraceColours colours;
+        // Of the first row drawn, counted from the signal's first one.
+        int first_row = 0;
     };
 
-    // Reduces the history to one bar per column of the view.
-    void reduce(View view) {
-        width_ = std::clamp(view.width, 0, widest_view);
-        const float microvolts_per_half_row = view.microvolts_per_half_row;
-        const float row_height = view.row_height;
-        if (!is_usable() || width_ == 0 || history_samples_ == 0) {
+    // Brings the columns of the view up to date, and queues the traces into ImGui's drawing, so
+    // that they are clipped as the window is.
+    void draw(ImDrawList* draw_list, const HistoryToRead& history, const View& view) {
+        history_ = history;
+        view_ = {
+            .width = std::clamp(view.width, 0, widest_view),
+            .samples = std::clamp<std::size_t>(view.samples, 1, history.history_samples),
+            .channels = {view.channels.begin(), view.channels.end()},
+            .buffer = history.buffer,
+            .version = history.version,
+        };
+        rows_ = view.rows;
+        is_sweeping_ = view.is_sweeping;
+        samples_back_ =
+            std::min<std::uint64_t>(view.samples_back, history.history_samples - view_.samples);
+        microvolts_per_half_row_ = view.microvolts_per_half_row;
+        colours_ = view.colours;
+        first_row_ = view.first_row;
+        if (!is_usable() || view_.width == 0 || view_.channels.empty()) {
             return;
         }
-        glUseProgram(reduce_program_);
-        glUniform1i(glGetUniformLocation(reduce_program_, "u_history_samples"),
-                    static_cast<GLint>(history_samples_));
-        glUniform1i(glGetUniformLocation(reduce_program_, "u_channels"),
-                    static_cast<GLint>(channels_));
-        glUniform1i(glGetUniformLocation(reduce_program_, "u_width"), width_);
-        const std::uint64_t next_number =
-            last_sample_number_.has_value() ? *last_sample_number_ + 1 : 0;
-        glUniform1i(glGetUniformLocation(reduce_program_, "u_write_position"),
-                    static_cast<GLint>(next_number % history_samples_));
-        glUniform1f(glGetUniformLocation(reduce_program_, "u_microvolts_per_half_row"),
-                    microvolts_per_half_row);
-        glUniform1f(glGetUniformLocation(reduce_program_, "u_row_height"), row_height);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, history_buffer_);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, bars_buffer_);
-        constexpr int columns_per_group = 256;
-        glDispatchCompute(static_cast<GLuint>((width_ + columns_per_group - 1) / columns_per_group),
-                          static_cast<GLuint>(channels_), 1);
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    }
-
-    // Queues the bars of channels first_channel to first_channel + channel_count - 1 into ImGui's
-    // drawing, so that they are clipped as the window is; the first row's top left is `origin`.
-    void add_draw_callback(ImDrawList* draw_list, int first_channel, int channel_count,
-                           ImVec2 origin, float row_pitch, ImVec4 colour) {
-        draw_settings_ = {
-            .first_channel = first_channel,
-            .channel_count = channel_count,
-            .origin = origin,
-            .row_pitch = row_pitch,
-            .colour = colour,
-        };
+        view_last_number_ = history.last_number - samples_back_;
+        reduce_changed_columns();
         draw_list->AddCallback(&TraceRenderer::draw_callback, this);
         // ImGui defines this sentinel as an int-to-pointer cast
         // NOLINTNEXTLINE(performance-no-int-to-ptr)
         draw_list->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
     }
 
-private:
-    struct DrawSettings {
-        int first_channel = 0;
-        int channel_count = 0;
-        ImVec2 origin;
-        float row_pitch = 0.0f;
-        ImVec4 colour;
+    struct ColumnOfRow {
+        int row = 0;  // from the first one drawn
+        int column = 0;
+    };
+    struct ValueRange {
+        float lowest = 0.0f;
+        float highest = 0.0f;
     };
 
-    std::size_t channels_;
-    std::size_t largest_upload_;
-    std::size_t history_samples_ = 0;
-    std::optional<std::uint64_t> last_sample_number_;
-    int width_ = 0;
-    DrawSettings draw_settings_;
-    GLuint scatter_program_ = 0;
-    GLuint reduce_program_ = 0;
-    GLuint draw_program_ = 0;
-    GLuint records_buffer_ = 0;
-    GLuint history_buffer_ = 0;
-    GLuint bars_buffer_ = 0;
-    GLuint empty_vertex_array_ = 0;
-
-    [[nodiscard]] std::size_t record_bytes() const {
-        return sizeof(std::uint64_t) + (channels_ * sizeof(float));
+    // The trace's lowest and highest value in a column of pixels of the view drawn last; none where
+    // no sample came. It waits for the GPU, which a picture that moves can't afford.
+    [[nodiscard]] std::optional<ValueRange> values_in(ColumnOfRow place) const {
+        if (!reduced_view_.has_value() || place.row < 0 ||
+            static_cast<std::size_t>(place.row) >= reduced_view_->channels.size() ||
+            place.column < 0 || place.column >= reduced_view_->width) {
+            return std::nullopt;
+        }
+        const std::size_t column_index =
+            (static_cast<std::size_t>(place.row) * static_cast<std::size_t>(reduced_view_->width)) +
+            static_cast<std::size_t>(columns_in_view().column_at(place.column));
+        ValueRange values;
+        columns_.read(column_index * sizeof(values), std::span(&values, 1));
+        if (values.lowest > values.highest) {
+            return std::nullopt;
+        }
+        return values;
     }
 
-    [[nodiscard]] std::uint64_t sample_number_of(std::span<const std::byte> records,
-                                                 std::size_t record_index) const {
-        std::uint64_t sample_number = 0;
-        std::memcpy(&sample_number, records.subspan(record_index * record_bytes()).data(),
-                    sizeof(sample_number));
-        return sample_number;
+    // The furthest from 0 that the traces reach in the view drawn last, in microvolts; 0 where no
+    // sample came. It waits for the GPU too.
+    [[nodiscard]] float furthest_from_zero() const {
+        if (!reduced_view_.has_value()) {
+            return 0.0f;
+        }
+        std::vector<ValueRange> columns(static_cast<std::size_t>(reduced_view_->width) *
+                                        reduced_view_->channels.size());
+        columns_.read(0, std::span(columns));
+        float furthest = 0.0f;
+        for (const ValueRange& values : columns) {
+            if (values.lowest <= values.highest) {
+                furthest = std::max(furthest, std::abs(values.lowest));
+                furthest = std::max(furthest, std::abs(values.highest));
+            }
+        }
+        return furthest;
+    }
+
+private:
+    // What the columns in the buffer are reduced from. While it stays the same, only the columns
+    // that new samples reach change.
+    struct ReducedView {
+        int width = 0;
+        std::size_t samples = 0;
+        std::vector<int> channels;
+        GLuint buffer = 0;
+        std::uint64_t version = 0;
+        bool operator==(const ReducedView&) const = default;
+    };
+
+    GpuProgram reduce_program_;
+    GpuProgram draw_program_;
+    GpuBuffer columns_;
+    GpuBuffer row_channels_;
+    GLuint empty_vertex_array_ = 0;
+
+    HistoryToRead history_;
+    ReducedView view_;
+    RowsOnScreen rows_;
+    bool is_sweeping_ = true;
+    std::uint64_t samples_back_ = 0;
+    float microvolts_per_half_row_ = 0.0f;
+    TraceColours colours_;
+    int first_row_ = 0;
+    // Of the latest sample in view. It lies before sample 0, far up in the numbers, where the view
+    // ends before the run's start.
+    std::uint64_t view_last_number_ = 0;
+    std::optional<ReducedView> reduced_view_;
+    std::uint64_t reduced_last_number_ = 0;
+
+    [[nodiscard]] ViewColumns columns_in_view() const {
+        return ViewColumns({
+            .width = view_.width,
+            .sample_count = view_.samples,
+            .last_sample = view_last_number_,
+            .is_sweeping = is_sweeping_,
+        });
+    }
+
+    void reduce_changed_columns() {
+        if (columns_.make_room_for(static_cast<std::size_t>(view_.width) * view_.channels.size() *
+                                   sizeof(ValueRange))) {
+            reduced_view_.reset();
+        }
+        // The view moves forward as samples come and back as the user looks back. Either way, the
+        // samples between its old end and its new one are the only ones that come into it, and the
+        // places of those that leave it are the same.
+        const std::uint64_t nearer_end = std::min(view_last_number_, reduced_last_number_);
+        const std::uint64_t further_end = std::max(view_last_number_, reduced_last_number_);
+        const std::uint64_t moved_count = further_end - nearer_end;
+        if (reduced_view_ != view_) {
+            static_cast<void>(row_channels_.make_room_for(view_.channels.size() * sizeof(int)));
+            row_channels_.write(0, std::as_bytes(std::span(view_.channels)));
+            reduce_columns({.first = 0, .last = view_.width - 1});
+        } else if (moved_count >= view_.samples) {
+            reduce_columns({.first = 0, .last = view_.width - 1});
+        } else if (moved_count > 0) {
+            // From the sample that was at the one end, whose line to the next one comes or goes, to
+            // the place after the other.
+            const ViewColumns columns = columns_in_view();
+            const std::uint64_t first_place = nearer_end % view_.samples;
+            const std::uint64_t last_place = further_end % view_.samples;
+            // One column more on each side, since the shader's columns are reckoned in floats.
+            const int first_column = std::max(columns.column_of_place(first_place) - 1, 0);
+            const int last_column =
+                std::min(columns.column_of_place(last_place + 1) + 1, view_.width - 1);
+            if (last_place > first_place) {
+                reduce_columns({.first = first_column, .last = last_column});
+            } else {
+                reduce_columns({.first = first_column, .last = view_.width - 1});
+                reduce_columns({.first = 0, .last = last_column});
+            }
+        }
+        reduced_view_ = view_;
+        reduced_last_number_ = view_last_number_;
+    }
+
+    struct ColumnRange {
+        int first = 0;
+        int last = 0;
+    };
+
+    void reduce_columns(ColumnRange columns) const {
+        const int column_count = columns.last - columns.first + 1;
+        bind_view_to(reduce_program_);
+        reduce_program_.set_int("u_width", view_.width);
+        reduce_program_.set_int("u_first_column", columns.first);
+        reduce_program_.set_int("u_column_count", column_count);
+        reduce_program_.set_int("u_row_count", view_.channels.size());
+        reduce_program_.use();
+        glDispatchCompute(groups_of_64(static_cast<std::size_t>(column_count)),
+                          static_cast<GLuint>(view_.channels.size()), 1);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    }
+
+    void bind_view_to(const GpuProgram& program) const {
+        history_.bind_to(program, samples_back_);
+        program.set_int("u_view_samples", view_.samples);
+        program.set_int("u_next_place", columns_in_view().place_after_last());
+        columns_.bind_to(2);
+        row_channels_.bind_to(3);
     }
 
     static void draw_callback(const ImDrawList* /*parent_list*/, const ImDrawCmd* command) {
-        static_cast<TraceRenderer*>(command->UserCallbackData)->draw(command->ClipRect);
+        static_cast<TraceRenderer*>(command->UserCallbackData)->draw_rows(command->ClipRect);
     }
 
-    void draw(const ImVec4& clip) const {
-        const DrawSettings& settings = draw_settings_;
-        if (!is_usable() || settings.channel_count <= 0 || width_ <= 0) {
-            return;
-        }
-        const ImDrawData* const draw_data = ImGui::GetDrawData();
-        const ImVec2 position = draw_data->DisplayPos;
-        const ImVec2 size = draw_data->DisplaySize;
-        const ImVec2 scale = draw_data->FramebufferScale;
-        // ImGui's backend keeps the scissor of the command before a callback.
-        const float framebuffer_height = size.y * scale.y;
-        glScissor(static_cast<GLint>((clip.x - position.x) * scale.x),
-                  static_cast<GLint>(framebuffer_height - ((clip.w - position.y) * scale.y)),
-                  static_cast<GLsizei>((clip.z - clip.x) * scale.x),
-                  static_cast<GLsizei>((clip.w - clip.y) * scale.y));
-        glUseProgram(draw_program_);
+    void draw_rows(const ImVec4& clip) const {
+        clip_as_imgui(clip);
+        // Past the last column where nothing sweeps, so that no gap shows.
+        const ViewColumns columns = columns_in_view();
+        const int sweep_column =
+            is_sweeping_ ? columns.column_of_place(columns.place_after_last()) : view_.width;
+        bind_view_to(draw_program_);
+        draw_program_.set_int("u_width", view_.width);
+        draw_program_.set_int("u_first_column", columns.first_on_screen());
+        draw_program_.set_int("u_sweep_column", sweep_column);
+        draw_program_.set_int("u_is_smooth", std::cmp_less(view_.samples, view_.width) ? 1 : 0);
+        const PlacesOnScreen places = places_on_screen();
+        draw_program_.set_int("u_first_place_shown", places.first);
+        draw_program_.set_int("u_last_place_shown", places.last);
+        draw_program_.set_int("u_last_place_with_dot", places.last_with_dot);
+        draw_program_.set_float("u_microvolts_per_half_row", microvolts_per_half_row_);
+        draw_program_.set_float("u_row_height", rows_.row_height);
+        draw_program_.set_pair("u_origin", rows_.origin);
+        draw_program_.set_float("u_row_pitch", rows_.row_pitch);
+        draw_program_.set_fours("u_colours", colours_.in_turn);
+        draw_program_.set_int("u_first_row", first_row_);
+        set_window_of(draw_program_);
+        draw_program_.use();
         glBindVertexArray(empty_vertex_array_);
-        glUniform1i(glGetUniformLocation(draw_program_, "u_width"), width_);
-        glUniform1i(glGetUniformLocation(draw_program_, "u_first_channel"), settings.first_channel);
-        glUniform2f(glGetUniformLocation(draw_program_, "u_origin"), settings.origin.x,
-                    settings.origin.y);
-        glUniform1f(glGetUniformLocation(draw_program_, "u_row_pitch"), settings.row_pitch);
-        glUniform2f(glGetUniformLocation(draw_program_, "u_display_position"), position.x,
-                    position.y);
-        glUniform2f(glGetUniformLocation(draw_program_, "u_display_size"), size.x, size.y);
-        glUniform4f(glGetUniformLocation(draw_program_, "u_colour"), settings.colour.x,
-                    settings.colour.y, settings.colour.z, settings.colour.w);
-        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, bars_buffer_);
-        glDrawArraysInstanced(GL_TRIANGLES, 0, 6 * width_, settings.channel_count);
+        constexpr GLsizei corners_per_row = 6;
+        glDrawArraysInstanced(GL_TRIANGLES, 0, corners_per_row,
+                              static_cast<GLsizei>(view_.channels.size()));
+    }
+
+    // The places of the sweep that the screen shows from left to right, counted on past the sweep's
+    // end where its columns are turned. The first is -1 for a sample before the sweep's first
+    // place.
+    struct PlacesOnScreen {
+        std::int64_t first = 0;
+        std::int64_t last = 0;
+        std::int64_t last_with_dot = 0;
+    };
+
+    [[nodiscard]] PlacesOnScreen places_on_screen() const {
+        const auto view_samples = static_cast<std::int64_t>(view_.samples);
+        if (is_sweeping_) {
+            // The place after the last is the first again, and the line to it ends at the right.
+            return {.first = 0, .last = view_samples, .last_with_dot = view_samples - 1};
+        }
+        const auto place_of_last = static_cast<std::int64_t>(view_last_number_ % view_.samples);
+        const bool is_turned = columns_in_view().first_on_screen() != 0;
+        const std::int64_t last = place_of_last + (is_turned ? view_samples : 0);
+        // Where the history has no room for a sample before the view, its latest is at that place.
+        const bool has_place_before_view = samples_back_ + view_.samples < history_.history_samples;
+        const std::int64_t first = last - view_samples + (has_place_before_view ? 0 : 1);
+        return {.first = first, .last = last, .last_with_dot = last};
     }
 };

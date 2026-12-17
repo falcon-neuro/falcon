@@ -1,4 +1,4 @@
-PROJECT_NAME           = "Falcon API"
+PROJECT_NAME           = "Falcon C++ API"
 PROJECT_LOGO           = docs/overrides/.icons/falcon/logo.svg
 PROJECT_ICON           = docs/pages/assets/favicon.svg
 OUTPUT_DIRECTORY       = docs/pages

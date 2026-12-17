@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
+#include <expected>
 #include <format>
 #include <iostream>
 #include <memory>
@@ -24,6 +25,8 @@
 //   mouse_move <x> <y>      in the window's coordinates
 //   mouse_down <button>     0 is the left button, 1 the right one
 //   mouse_up <button>
+//   mouse_wheel <notches> [<name>[+<name>]]
+//                           up, or down where negative, with these keys held
 //   key <name>[+<name>]     pressed in one frame and let go in the next, e.g. Escape or Ctrl+A
 //   text <text>             typed, to the end of the line
 //   picture <file>          writes the frame as a PPM picture
@@ -85,10 +88,19 @@ public:
 private:
     // What one frame of a command feeds into Dear ImGui before it is drawn.
     struct FrameStep {
-        enum class Kind : std::uint8_t { Wait, MouseMove, MouseButton, Keys, Text, Picture };
+        enum class Kind : std::uint8_t {
+            Wait,
+            MouseMove,
+            MouseButton,
+            MouseWheel,
+            Keys,
+            Text,
+            Picture,
+        };
         Kind kind = Kind::Wait;
         ImVec2 mouse_position;
         int mouse_button = 0;
+        float wheel_notches = 0.0f;
         // For a mouse button and for keys.
         bool is_down = false;
         std::vector<ImGuiKey> keys;
@@ -121,6 +133,9 @@ private:
                 break;
             case FrameStep::Kind::MouseButton:
                 imgui_io.AddMouseButtonEvent(step.mouse_button, step.is_down);
+                break;
+            case FrameStep::Kind::MouseWheel:
+                imgui_io.AddMouseWheelEvent(0.0f, step.wheel_notches);
                 break;
             case FrameStep::Kind::Keys:
                 for (const ImGuiKey key : step.keys) {
@@ -220,6 +235,9 @@ private:
         if (command.word == "mouse_down" || command.word == "mouse_up") {
             return queue_mouse_button(command.rest, command.word == "mouse_down");
         }
+        if (command.word == "mouse_wheel") {
+            return queue_mouse_wheel(command.rest);
+        }
         if (command.word == "key") {
             return queue_key(command.rest);
         }
@@ -244,6 +262,25 @@ private:
         for (int frame = 0; frame < *count; ++frame) {
             steps_.emplace_back();
         }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<std::string> queue_mouse_wheel(std::string_view turn_text) {
+        const CommandLine turn = split_first_word(turn_text);
+        const std::optional<float> notches = number_written_as<float>(turn.word);
+        if (!notches.has_value()) {
+            return "mouse_wheel needs a number";
+        }
+        const std::expected<std::vector<ImGuiKey>, std::string> held_keys = keys_named(turn.rest);
+        if (!held_keys.has_value()) {
+            return held_keys.error();
+        }
+        FrameStep step;
+        step.kind = FrameStep::Kind::MouseWheel;
+        step.wheel_notches = *notches;
+        queue_keys(*held_keys, true);
+        steps_.push_back(std::move(step));
+        queue_keys(*held_keys, false);
         return std::nullopt;
     }
 
@@ -304,31 +341,47 @@ private:
         return std::nullopt;
     }
 
-    // The keys go down together in one frame and come up together in the next.
-    [[nodiscard]] std::optional<std::string> queue_key(std::string_view names) {
+    // Of names that are joined by a +; none of an empty text.
+    [[nodiscard]] static std::expected<std::vector<ImGuiKey>, std::string> keys_named(
+        std::string_view names) {
         std::vector<ImGuiKey> keys;
         while (!names.empty()) {
             const std::size_t name_end = names.find('+');
             const std::string_view name = names.substr(0, name_end);
             const std::optional<ImGuiKey> key = key_named(name);
             if (!key.has_value()) {
-                return std::format("unknown key: {}", name);
+                return std::unexpected(std::format("unknown key: {}", name));
             }
             keys.push_back(*key);
             names = name_end == std::string_view::npos ? std::string_view{}
                                                        : names.substr(name_end + 1);
         }
+        return keys;
+    }
+
+    // All of them in one frame, if there are any.
+    void queue_keys(const std::vector<ImGuiKey>& keys, bool is_down) {
         if (keys.empty()) {
+            return;
+        }
+        FrameStep step;
+        step.kind = FrameStep::Kind::Keys;
+        step.is_down = is_down;
+        step.keys = keys;
+        steps_.push_back(std::move(step));
+    }
+
+    // The keys go down together in one frame and come up together in the next.
+    [[nodiscard]] std::optional<std::string> queue_key(std::string_view names) {
+        const std::expected<std::vector<ImGuiKey>, std::string> keys = keys_named(names);
+        if (!keys.has_value()) {
+            return keys.error();
+        }
+        if (keys->empty()) {
             return "key needs a key's name";
         }
-        FrameStep keys_down;
-        keys_down.kind = FrameStep::Kind::Keys;
-        keys_down.is_down = true;
-        keys_down.keys = std::move(keys);
-        FrameStep keys_up = keys_down;
-        keys_up.is_down = false;
-        steps_.push_back(std::move(keys_down));
-        steps_.push_back(std::move(keys_up));
+        queue_keys(*keys, true);
+        queue_keys(*keys, false);
         return std::nullopt;
     }
 };

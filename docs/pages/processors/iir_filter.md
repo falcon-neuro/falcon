@@ -116,3 +116,33 @@ This band-pass, from 300 Hz to 6000 Hz for an input at 30 kHz, has two sections.
 With `design_rate` set to 30000, the filter passes 1500 Hz unchanged, lets 71% of the amplitude through at 300 Hz and at 6000 Hz and removes a constant offset.
 
 In MATLAB, `[sos, g] = zp2sos(z, p, k)` gives rows in the same layout. Its output `g` is the value for `gain`.
+
+## Importing the coefficients
+
+In the pipeline designer, the field "Coefficients" holds `design_rate`, `gain` and `sections` together, as the text of a coefficients file. Its "Import" button copies this text from a file. The band-pass above, for example, is written as:
+
+```text
+# sampling_rate = 30000
+# nstages = 2
+1
+0.1906166001 0.3812332002 0.1906166001 1 -0.4235311646 0.2257098675
+1 -2 1 1 -1.911551238 0.9156533005
+```
+
+| Part of the file | Meaning |
+|------------------|---------|
+| `# sampling_rate` | The value for `design_rate`, in Hz. |
+| `# nstages` | The number of sections. It must equal the number of lines after the gain. |
+| First line of numbers | The value for `gain`. |
+| Each line after it | One section: `b0`, `b1`, `b2`, `a0`, `a1` and `a2`, separated by spaces. The other five are divided by `a0`. |
+
+Any other line that starts with `#` is ignored.
+
+NumPy can write the sections of the SciPy example to such a file with all their digits:
+
+```python
+import numpy
+
+header = f"# sampling_rate = 30000\n# nstages = {len(sections)}\n1"
+numpy.savetxt("bandpass.txt", sections, header=header, comments="")
+```
