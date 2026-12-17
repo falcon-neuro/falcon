@@ -337,6 +337,26 @@ private:
         int view_width = 1;
     };
 
+    // A moment in a picture that stands still, and where across the view it lies.
+    struct HeldMoment {
+        double seconds_before_latest = 0.0;
+        double share_of_view_after_it = 0.0;
+    };
+
+    enum class ZoomDirection : std::uint8_t { Undecided, Time, Scale };
+
+    // A zoom by the mouse, from the press of its right button until the button is let go. The
+    // length of time and the scale are those at the press.
+    struct MouseZoom {
+        ZoomDirection direction = ZoomDirection::Undecided;
+        float view_seconds = 0.0f;
+        // What was under the mouse when the picture stood still; none until it does.
+        std::optional<HeldMoment> held_moment;
+        // The full name of the signal under the mouse; empty over events, which have no scale.
+        std::string signal_name;
+        float microvolts_per_half_row = 0.0f;
+    };
+
     // What lies under the mouse while the picture stands still.
     struct Reading {
         std::string connection_name;
@@ -387,6 +407,7 @@ private:
     // the user drags it, so that freezing it moves nothing.
     std::optional<double> seconds_back_;
     bool is_being_dragged_ = false;
+    std::optional<MouseZoom> mouse_zoom_;
     std::optional<Reading> reading_;
     std::optional<MarkedEvent> marked_event_;
     std::optional<AskedStep> asked_step_;
@@ -426,6 +447,7 @@ private:
         seconds_back_.reset();
         marked_event_.reset();
         is_being_dragged_ = false;
+        mouse_zoom_.reset();
         next_search_time_ = 0.0;
     }
 
@@ -932,7 +954,9 @@ private:
             }
         }
         std::string explanation =
-            "The length of time shown. Over the signals, Ctrl and the mouse wheel change it too.";
+            "The length of time shown. Over the signals, Ctrl and the mouse wheel change it too, "
+            "or "
+            "the right button dragged sideways.";
         if (longest_seconds < longest_view_seconds_wanted) {
             explanation += std::format(" The GPU has the memory for {} of this run.",
                                        seconds_text(longest_seconds));
@@ -1046,23 +1070,30 @@ private:
         return static_cast<double>(latest - sample) / slot_of(stream).rate;
     }
 
-    // A picture that stands still follows the mouse sideways while it holds the rows, and the wheel
-    // turned sideways or with Shift held. With Ctrl held, the wheel changes the length of time
-    // shown.
+    void freeze() { is_frozen_ = is_frozen_ || !is_run_over(); }
+
+    // The picture follows the mouse sideways while it holds the rows, and the wheel turned sideways
+    // or with Shift held. With Ctrl held, the wheel changes the length of time shown, and so does
+    // the right button, which changes a signal's scale too. Whatever moves the picture or the time
+    // freezes it first.
     void move_by_mouse(const std::optional<MousePlace>& place, float view_width) {
         constexpr float share_of_view_per_notch = 0.1f;
         const ImGuiIO& imgui_io = ImGui::GetIO();
         if (place.has_value() && imgui_io.KeyCtrl && imgui_io.MouseWheel != 0.0f) {
-            zoom_around(*place, imgui_io.MouseWheel);
+            constexpr float longer_per_notch = 1.25f;
+            freeze();
+            show_seconds(shown_view_seconds() * std::pow(longer_per_notch, -imgui_io.MouseWheel),
+                         moment_at(*place));
         }
-        if (!is_standing_still()) {
-            is_being_dragged_ = false;
-            return;
-        }
+        zoom_by_right_button(place);
         if (place.has_value()) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
             const float notches = imgui_io.KeyShift ? imgui_io.MouseWheel : imgui_io.MouseWheelH;
-            if (!imgui_io.KeyCtrl && notches != 0.0f) {
+            // A touchpad turns the wheel a little sideways as it scrolls the rows, which must not
+            // freeze the picture.
+            const bool is_meant = imgui_io.KeyShift || is_standing_still();
+            if (!imgui_io.KeyCtrl && notches != 0.0f && is_meant) {
+                freeze();
                 look_back(
                     static_cast<double>(notches * share_of_view_per_notch * shown_view_seconds()));
             }
@@ -1073,29 +1104,103 @@ private:
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             is_being_dragged_ = false;
         }
-        if (is_being_dragged_ && imgui_io.MouseDelta.x != 0.0f) {
-            look_back(
-                static_cast<double>(imgui_io.MouseDelta.x / view_width * shown_view_seconds()));
+        if (!is_being_dragged_) {
+            return;
+        }
+        float dragged = imgui_io.MouseDelta.x;
+        if (!is_standing_still()) {
+            // All of it since the press, since a click alone must not freeze the picture.
+            dragged = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.0f).x;
+            if (std::abs(dragged) < imgui_io.MouseDragThreshold) {
+                return;
+            }
+            freeze();
+        }
+        if (dragged != 0.0f) {
+            look_back(static_cast<double>(dragged / view_width * shown_view_seconds()));
         }
     }
 
-    // Shows a shorter time for each notch up and a longer one for each down. What lies under the
-    // mouse stays there where the picture stands still.
-    void zoom_around(const MousePlace& place, float notches) {
-        constexpr float longer_per_notch = 1.25f;
+    // None while the picture moves, or where it holds no sample.
+    [[nodiscard]] std::optional<HeldMoment> moment_at(const MousePlace& place) const {
         const std::optional<std::uint64_t> sample =
             is_standing_still() ? sample_at(place) : std::nullopt;
-        settings_.view_seconds =
-            std::clamp(shown_view_seconds() * std::pow(longer_per_notch, -notches),
-                       shortest_view_seconds, longest_view_seconds());
-        if (sample.has_value()) {
-            const double share_left_of_mouse =
-                (static_cast<double>(place.column) + 0.5) / place.view_width;
-            const double seconds_right_of_mouse =
-                static_cast<double>(shown_view_seconds()) * (1.0 - share_left_of_mouse);
+        if (!sample.has_value()) {
+            return std::nullopt;
+        }
+        return HeldMoment{
+            .seconds_before_latest = seconds_before_latest(*place.time_axis, *sample),
+            .share_of_view_after_it =
+                1.0 - ((static_cast<double>(place.column) + 0.5) / place.view_width),
+        };
+    }
+
+    // The held moment stays where it lies across the view, as far as the history reaches.
+    void show_seconds(float seconds, const std::optional<HeldMoment>& held_moment) {
+        settings_.view_seconds = std::clamp(seconds, shortest_view_seconds, longest_view_seconds());
+        if (held_moment.has_value()) {
             const double wanted_back =
-                seconds_before_latest(*place.time_axis, *sample) - seconds_right_of_mouse;
+                held_moment->seconds_before_latest -
+                (static_cast<double>(shown_view_seconds()) * held_moment->share_of_view_after_it);
             look_back(wanted_back - seconds_back_.value_or(0.0));
+        }
+    }
+
+    // The right button held over the rows and dragged: sideways it zooms into the time, up and down
+    // into the scale of the signal under the mouse, in whichever direction the drag began.
+    void zoom_by_right_button(const std::optional<MousePlace>& place) {
+        constexpr float pixels_per_doubling = 100.0f;
+        if (place.has_value() && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+            const ShownConnection& connection = *place->connection;
+            const bool is_signal = connection.signal != nullptr;
+            mouse_zoom_ = MouseZoom{
+                .view_seconds = shown_view_seconds(),
+                .held_moment = moment_at(*place),
+                .signal_name = is_signal ? full_name_of(connection) : std::string(),
+                .microvolts_per_half_row =
+                    is_signal ? microvolts_per_half_row_of(connection) : usual_microvolts,
+            };
+        }
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) {
+            mouse_zoom_.reset();
+        }
+        if (!mouse_zoom_.has_value()) {
+            return;
+        }
+        MouseZoom& zoom = *mouse_zoom_;
+        const ImVec2 dragged = ImGui::GetMouseDragDelta(ImGuiMouseButton_Right);
+        if (zoom.direction == ZoomDirection::Undecided &&
+            (dragged.x != 0.0f || dragged.y != 0.0f)) {
+            zoom.direction = std::abs(dragged.x) >= std::abs(dragged.y) ? ZoomDirection::Time
+                                                                        : ZoomDirection::Scale;
+            if (zoom.direction == ZoomDirection::Time && !is_standing_still()) {
+                freeze();
+                if (place.has_value()) {
+                    MousePlace pressed = *place;
+                    pressed.column =
+                        std::clamp(place->column - static_cast<int>(std::lround(dragged.x)), 0,
+                                   place->view_width - 1);
+                    zoom.held_moment = moment_at(pressed);
+                }
+            }
+        }
+        switch (zoom.direction) {
+            case ZoomDirection::Undecided:
+                break;
+            case ZoomDirection::Time:
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                show_seconds(zoom.view_seconds * std::exp2(-dragged.x / pixels_per_doubling),
+                             zoom.held_moment);
+                break;
+            case ZoomDirection::Scale:
+                if (!zoom.signal_name.empty()) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+                    settings_.microvolts_per_half_row.insert_or_assign(
+                        zoom.signal_name, std::clamp(zoom.microvolts_per_half_row *
+                                                         std::exp2(dragged.y / pixels_per_doubling),
+                                                     lowest_microvolts, highest_microvolts));
+                }
+                break;
         }
     }
 
@@ -1370,7 +1475,7 @@ private:
         if (!sample.has_value()) {
             return;
         }
-        is_frozen_ = is_frozen_ || !is_run_over();
+        freeze();
         marked_event_ = {.time_axis = asked.time_axis, .sample = *sample};
         const double wanted_back = seconds_before_latest(*asked.time_axis, *sample) -
                                    (0.5 * static_cast<double>(shown_view_seconds()));
@@ -1444,6 +1549,9 @@ private:
                            {.lowest = lowest_microvolts, .highest = highest_microvolts},
                            std::format("±{} µV per row", number_text(microvolts)));
         ImGui::PopStyleVar();
+        render_item_tooltip(
+            "The scale of this signal. Over its rows, the right button dragged up or down changes "
+            "it too.");
         ImGui::SameLine();
         if (instrument_small_key(fit_label)) {
             const float furthest = stream.signal->traces.furthest_from_zero();

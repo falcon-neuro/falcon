@@ -17,6 +17,7 @@
 #include <vector>
 #include "common/colours.cpp"
 #include "common/crosshair_cursor.cpp"
+#include "common/desktop_modifiers.cpp"
 #include "main_window/main_window.cpp"
 #include "ui_driver/ui_driver.cpp"
 
@@ -34,6 +35,7 @@ private:
     // Null where the desktop has none: the arrow shows then.
     GLFWcursor* crosshair_cursor_ = nullptr;
     bool is_crosshair_shown_ = false;
+    DesktopModifiers desktop_modifiers_;
     MainWindowController main_window_controller_;
     // Destroyed by shutdown() before the GL context is: the viewer frees its GPU buffers as it
     // goes, and a GL call without a context crashes.
@@ -260,6 +262,7 @@ public:
     void run() {
         while (glfwWindowShouldClose(window_) == GLFW_FALSE) {
             glfwPollEvents();
+            desktop_modifiers_.hand_to_imgui(window_);
             if (UiDriver::is_on() && !ui_driver_.prepare_frame()) {
                 break;
             }

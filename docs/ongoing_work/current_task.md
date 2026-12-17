@@ -8,4 +8,4 @@ The ephys viewer (see ephys_viewer.md), urgent beside the first release (the use
 
 ## Viewer features
 
-Events on the traces, smooth lines, and the five aids of ephys_viewer.md (see its **Spec** and **Built while the user was away**), built on 17 December 2026, approved by the user that day without trying them, and committed. Tested with a stand-in for the run; still to try on a real one.
+Events on the traces, smooth lines, and the five aids of ephys_viewer.md (see its **Spec** and **Built while the user was away**), built on 17 December 2026, approved by the user that day without trying them, and committed. Tested with a stand-in for the run. The user then saw the viewer working ("i see it working nice", 17 December 2026) and tried its features one by one that day: all work, with Ctrl and the wheel mended and a zoom by the right mouse button added after it. What is left is under **To do** and **Open questions** in ephys_viewer.md.

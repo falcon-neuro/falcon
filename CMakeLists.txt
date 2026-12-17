@@ -34,6 +34,19 @@ FetchContent_Declare(
     URL https://github.com/glfw/glfw/archive/refs/tags/3.5.1.zip
 )
 FetchContent_MakeAvailable(glfw)
+# Hands over the modifiers that the keys held down make on the desktop (see
+# src/ui/common/desktop_modifiers.cpp). It reads GLFW's own state, so it is built as a part of GLFW,
+# with its flags and headers.
+set(FALCON_GLFW_MODIFIERS_CODE "${CMAKE_BINARY_DIR}/generated/glfw_modifiers.c")
+file(CONFIGURE OUTPUT ${FALCON_GLFW_MODIFIERS_CODE} CONTENT
+"#include \"internal.h\"
+int falcon_glfw_modifiers(void);
+int falcon_glfw_modifiers(void)
+{
+    return (int)_glfw.wl.xkb.modifiers;
+}
+" @ONLY)
+target_sources(glfw PRIVATE ${FALCON_GLFW_MODIFIERS_CODE})
 
 FetchContent_Declare(
     imgui
@@ -56,6 +69,12 @@ add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+)
+
+# The backend takes the physical Ctrl key for Ctrl, whatever the desktop makes of it:
+# falcon_key_state in src/ui/common/desktop_modifiers.cpp answers in GLFW's place.
+set_source_files_properties(${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+    PROPERTIES COMPILE_DEFINITIONS glfwGetKey=falcon_key_state
 )
 
 target_include_directories(imgui PUBLIC

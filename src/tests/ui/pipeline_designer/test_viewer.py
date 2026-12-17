@@ -6,7 +6,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from designer_driver import Designer
+from designer_driver import RIGHT_BUTTON, Designer
 from stand_in_pipeline import (CHANNEL_DELAY, SAMPLES_PER_SPIKE, SPIKE_MICROVOLTS,
                                noise_microvolts)
 from viewer_run import LABEL_WIDTH, RATE, RowsPicture, events, samples, stand_in_run
@@ -201,8 +201,6 @@ def test_frozen_picture_can_be_dragged_to_look_back():
         for sample_count in range(5000, 30000, 5000):
             run.show(sample_count)
         run.show(25500)
-        drag_rows(run, 0.5)
-        assert run.viewer()["seconds_back"] is None, "the rows move while the run goes on"
         run.designer.click("viewer/freeze")
         for share, expected_seconds in ((0.5, 0.5), (0.7, 1.2), (-0.4, 0.8)):
             drag_rows(run, share)
@@ -226,6 +224,39 @@ def test_frozen_picture_can_be_dragged_to_look_back():
         assert run.viewer()["seconds_back"] == 0
         run.designer.click("viewer/freeze")
         assert run.viewer()["seconds_back"] is None
+
+
+def test_drag_freezes_a_moving_picture():
+    with stand_in_run(samples(), events()) as run:
+        run.start()
+        run.switch()
+        for sample_count in range(5000, 30000, 5000):
+            run.show(sample_count)
+        # A click with a hand that isn't quite still, a drag downwards, the wheel and a touchpad's
+        # scrolling don't.
+        for offset in ((0, 0), (3, 2), (2, 60)):
+            reading_at(run, "signal", 1, 0.3)
+            start = run.designer._mouse
+            run.designer.command("mouse_down 0")
+            run.designer.drag_to((start[0] + offset[0], start[1] + offset[1]))
+            run.designer.drop()
+            assert not run.viewer()["is_frozen"], offset
+        reading_at(run, "signal", 1, 0.3)
+        run.designer.turn_wheel(1)
+        assert not run.viewer()["is_frozen"]
+        for share, sample_count in ((0.5, 25500), (0.25, 26000)):
+            drag_rows(run, share)
+            assert run.viewer()["is_frozen"]
+            assert abs(run.viewer()["seconds_back"] - share) < 0.01
+            last_sample = run.connection("signal")["last_sample"]
+            run.emit_unseen(sample_count)
+            run.designer.frames(5)
+            assert run.connection("signal")["last_sample"] == last_sample
+            # Back to the run.
+            run.designer.click("viewer/freeze")
+            assert not run.viewer()["is_frozen"]
+            assert run.viewer()["seconds_back"] is None
+            run.wait_for_sample(sample_count - 1)
 
 
 def test_picture_dragged_bit_by_bit_is_the_one_drawn_at_once():
@@ -378,11 +409,16 @@ def test_wheel_with_ctrl_changes_the_length_of_time_around_the_mouse():
         for sample_count in range(5000, 30000, 5000):
             run.show(sample_count)
         run.show(25500)
+        # A picture that moves is frozen: sample 23000 is at 0.3 of its 1 s then, and stays there.
         reading_at(run, "signal", 1, 0.3)
-        run.designer.turn_wheel(2, held_keys="Ctrl")
-        assert abs(run.viewer()["view_seconds"] - 1 / 1.25 ** 2) < 1e-4
-        run.designer.turn_wheel(-2, held_keys="Ctrl")
+        run.designer.turn_wheel(5, held_keys="Ctrl")
+        viewer = run.viewer()
+        assert viewer["is_frozen"]
+        assert abs(viewer["view_seconds"] - 1 / 1.25 ** 5) < 1e-4
+        assert abs(viewer["reading"]["sample"] - 23000) <= 10
+        run.designer.turn_wheel(-5, held_keys="Ctrl")
         assert abs(run.viewer()["view_seconds"] - 1) < 1e-4
+        run.designer.click("viewer/freeze")
         assert run.viewer()["seconds_back"] is None
         run.designer.click("viewer/freeze")
         # Before the first drag too, while the latest sample isn't at the right end yet.
@@ -400,6 +436,79 @@ def test_wheel_with_ctrl_changes_the_length_of_time_around_the_mouse():
         assert viewer["seconds_back"] == 0
 
 
+def zoom_drag(run, name, share_of_the_view, *offsets):
+    """Presses the right button on channel 1 of these rows, drags to each offset in pixels from
+    there, one after the other, and lets go. Gives the viewer's state at each offset."""
+    reading_at(run, name, 1, share_of_the_view)
+    start = run.designer._mouse
+    run.designer.command(f"mouse_down {RIGHT_BUTTON}")
+    states = []
+    for across, down in offsets:
+        run.designer.drag_to((start[0] + across, start[1] + down))
+        states.append(run.viewer())
+    run.designer.command(f"mouse_up {RIGHT_BUTTON}")
+    run.designer.frames(3)
+    return states
+
+
+def scale_of(run, name):
+    return run.connection(name)["microvolts_per_half_row"]
+
+
+def test_right_button_dragged_sideways_zooms_into_the_time_under_it():
+    with stand_in_run(samples(), events()) as run:
+        run.start()
+        run.switch()
+        for sample_count in range(5000, 30000, 5000):
+            run.show(sample_count)
+        run.show(25500)
+        # A picture that moves is frozen: sample 23000 is at 0.3 of its 1 s then, and stays there.
+        states = zoom_drag(run, "signal", 0.3, (100, 0), (-50, 0), (200, 0))
+        for state, doublings in zip(states, (1, -0.5, 2)):
+            assert state["is_frozen"]
+            assert abs(state["view_seconds"] - 2 ** -doublings) < 1e-3 * state["view_seconds"]
+        assert abs(reading_at(run, "signal", 1, 0.3)["sample"] - 23000) <= 15
+        zoom_drag(run, "signal", 0.3, (-200, 0))
+        # So that the signal goes on at both sides of the view: at its end, what is under the mouse
+        # can't stay there.
+        drag_rows(run, 0.5)
+        for name in ("signal", "spikes"):
+            sample = reading_at(run, name, 1, 0.3)["sample"]
+            seconds = run.viewer()["view_seconds"]
+            # Up and down changes nothing once the drag went sideways.
+            zoom_drag(run, name, 0.3, (40, 0), (250, 90))
+            assert abs(run.viewer()["view_seconds"] - seconds / 2 ** 2.5) < 1e-3 * seconds
+            assert abs(reading_at(run, name, 1, 0.3)["sample"] - sample) <= 5, name
+            assert scale_of(run, "signal") == 100
+            zoom_drag(run, name, 0.3, (-250, 0))
+            assert abs(run.viewer()["view_seconds"] - seconds) < 1e-3 * seconds
+            assert abs(reading_at(run, name, 1, 0.3)["sample"] - sample) <= 20, name
+
+
+def test_right_button_dragged_up_or_down_changes_the_scale_of_its_signal():
+    with stand_in_run(samples(), samples(name="filtered"), events()) as run:
+        run.start()
+        run.switch()
+        run.show(5500)
+        seconds = run.viewer()["view_seconds"]
+        zoom_drag(run, "filtered", 0.3, (0, -40), (90, -100))
+        assert abs(scale_of(run, "filtered") - 50) < 0.1
+        assert scale_of(run, "signal") == 100
+        zoom_drag(run, "filtered", 0.3, (0, 200))
+        assert abs(scale_of(run, "filtered") - 200) < 0.4
+        # Events have no scale.
+        zoom_drag(run, "spikes", 0.3, (0, 100))
+        assert abs(scale_of(run, "filtered") - 200) < 0.4
+        assert scale_of(run, "signal") == 100
+        # A press without a drag, or a drag with the button up, changes nothing.
+        zoom_drag(run, "signal", 0.3, (1, 1))
+        reading_at(run, "signal", 1, 0.8)
+        assert scale_of(run, "signal") == 100
+        assert run.viewer()["view_seconds"] == seconds
+        # None of it freezes the picture, so that a scale can be set while the signal comes.
+        assert not run.viewer()["is_frozen"]
+
+
 def test_wheel_with_shift_moves_a_still_picture():
     with stand_in_run(samples()) as run:
         run.start()
@@ -407,8 +516,12 @@ def test_wheel_with_shift_moves_a_still_picture():
         for sample_count in range(5000, 30000, 5000):
             run.show(sample_count)
         reading_at(run, "signal", 1, 0.3)
+        # A picture that moves is frozen.
         run.designer.turn_wheel(3, held_keys="Shift")
-        assert run.viewer()["seconds_back"] is None
+        assert run.viewer()["is_frozen"]
+        assert abs(run.viewer()["seconds_back"] - 0.3) < 1e-6
+        run.designer.click("viewer/freeze")
+        assert not run.viewer()["is_frozen"]
         run.designer.click("viewer/freeze")
         reading_at(run, "signal", 1, 0.3)
         run.designer.turn_wheel(3)
