@@ -151,6 +151,33 @@ def test_shortest_view_draws_lines_between_its_samples():
         assert len(middles) > 10, "no slope between two samples"
 
 
+def test_still_picture_of_a_few_samples_has_no_gap():
+    with stand_in_run(samples(channels=2, rate=30000, ring_records=30000, is_noise=True)) as run:
+        run.start()
+        run.switch()
+        for sample_count in range(5000, 35000, 5000):
+            run.show(sample_count)
+        # Around the middle of what came, by the mouse.
+        reading_at(run, "signal", 1, 0.37)
+        for notches in (12, 10, 8, 4, 3, 2):
+            run.designer.turn_wheel(notches, held_keys="Ctrl")
+            if run.viewer()["view_seconds"] * 30000 < 600:
+                reading = reading_at(run, "signal", 1, 0.002)
+                assert reading["microvolts"] is not None
+                run.designer.move_to((1.0, 999.0))
+                run.designer.frames(3)
+                assert all(RowsPicture(run, "signal").columns), run.viewer()["view_seconds"]
+            reading_at(run, "signal", 1, 0.37)
+        assert run.viewer()["view_seconds"] * 30000 < 5
+        # By the slider, from a picture that was frozen as it was.
+        run.designer.click("viewer/freeze")
+        run.set_slider("view_seconds", across=0.6)
+        run.designer.click("viewer/freeze")
+        run.set_slider("view_seconds", across=0.05)
+        assert run.viewer()["view_seconds"] * 30000 < 10
+        assert all(RowsPicture(run, "signal").columns)
+
+
 def test_frozen_picture_stays_while_the_run_goes_on():
     with stand_in_run(samples(), events()) as run:
         run.start()

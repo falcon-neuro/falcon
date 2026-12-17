@@ -94,7 +94,6 @@ public:
     // `note` is shown in place of the power while none is known.
     void render(const char* note) const {
         push_ui_font(PLOT_LABEL_SIZE, FontStyle::Regular);
-        draw_bands();
         draw_frequencies();
         const std::optional<TensOfPower> shown = shown_tens();
         if (shown.has_value()) {
@@ -132,33 +131,6 @@ private:
 
     [[nodiscard]] float across_of(float hertz) const {
         return std::log10(hertz / spectrum_->hertz.front()) / tens_across_ * look_.width;
-    }
-
-    void draw_bands() const {
-        constexpr ImVec4 band_colour{0.929f, 0.890f, 0.784f, 0.60f};
-        struct NamedBand {
-            const char* name;
-            float lowest_hertz;
-            float highest_hertz;
-        };
-        constexpr std::array bands{
-            NamedBand{.name = "theta", .lowest_hertz = 4.0f, .highest_hertz = 12.0f},
-            NamedBand{.name = "ripples", .lowest_hertz = 100.0f, .highest_hertz = 250.0f},
-        };
-        for (const NamedBand& band : bands) {
-            if (band.highest_hertz >= spectrum_->hertz.back()) {
-                continue;
-            }
-            const float left = plot_.top_left.x + across_of(band.lowest_hertz);
-            const float right = plot_.top_left.x + across_of(band.highest_hertz);
-            plot_.draw_list->AddRectFilled(ImVec2(left, plot_.top_left.y),
-                                           ImVec2(right, plot_.bottom()),
-                                           ImGui::GetColorU32(band_colour));
-            const float name_width = ImGui::CalcTextSize(band.name).x;
-            plot_.draw_list->AddText(
-                ImVec2(0.5f * (left + right - name_width), plot_.top_left.y + 2.0f),
-                ImGui::GetColorU32(FAINT_TEXT_COLOUR), band.name);
-        }
     }
 
     // A line at 1 Hz, 10 Hz and so on.

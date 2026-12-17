@@ -37,6 +37,7 @@
 #include "detection_overlay.cpp"
 #include "event_history.cpp"
 #include "gpu_memory.cpp"
+#include "picture_band.cpp"
 #include "picture_filter.cpp"
 #include "shared_capture.cpp"
 #include "signal_history.cpp"
@@ -67,6 +68,9 @@ struct ViewerSettings {
     // reads them.
     Texts channel_orders;
     Texts hidden_channels;
+    // Of a signal, the frequencies that the filter for its picture lets through, as
+    // band_in_kept_text() reads them. Whether the filter is on isn't kept.
+    Texts picture_bands;
     // Of an event connection, how long a stretch its detections are shown with.
     std::map<std::string, float, std::less<>> milliseconds_around_events;
 };
@@ -108,6 +112,7 @@ public:
         settings_.signals_of_events = settings.signals_of_events;
         settings_.channel_orders = settings.channel_orders;
         settings_.hidden_channels = settings.hidden_channels;
+        settings_.picture_bands = settings.picture_bands;
         settings_.milliseconds_around_events.clear();
         for (const auto& [events_name, milliseconds] : settings.milliseconds_around_events) {
             settings_.milliseconds_around_events.emplace(
@@ -399,6 +404,18 @@ private:
         std::string hidden_problem;
     };
 
+    // What of the filter for a signal's picture is on.
+    struct FilterSwitches {
+        bool is_band_on = false;
+        bool is_common_average_taken_off = false;
+    };
+
+    // What the user types into the filter of a signal, and what is wrong with it.
+    struct FilterForm {
+        PictureBandTexts band;
+        std::string band_problem;
+    };
+
     ViewerSettings settings_;
     RunInView run_;
     bool is_rendered_since_last_frame_ = false;
@@ -426,7 +443,7 @@ private:
     std::set<std::string, std::less<>> folded_connections_;
     // By their names in the settings, but not kept with them: a picture that was filtered in an
     // earlier session could be taken for what was recorded.
-    std::map<std::string, PictureFilterChoice, std::less<>> filter_choices_;
+    std::map<std::string, FilterSwitches, std::less<>> filter_switches_;
     std::optional<PickedChannel> picked_channel_;
     // Asked for while its rows are drawn, so done once they are.
     std::optional<ChannelOfSignal> channel_to_hide_;
@@ -434,6 +451,7 @@ private:
     // The signal that the spectrum is made for.
     const ShownConnection* spectrum_signal_ = nullptr;
     ChannelsForm channels_form_;
+    FilterForm filter_form_;
 
     void forget_run() {
         spectrum_.reset();
@@ -868,9 +886,25 @@ private:
         }
     }
 
+    // The band that the user wrote for this signal, whether it is on or not.
+    [[nodiscard]] PictureBand written_band_of(const ShownConnection& signal) const {
+        const auto found = settings_.picture_bands.find(name_in_settings(signal));
+        return found == settings_.picture_bands.end()
+                   ? PictureBand()
+                   : band_in_kept_text(found->second, slot_of(signal).rate);
+    }
+
+    [[nodiscard]] FilterSwitches filter_switches_of(const ShownConnection& signal) const {
+        const auto found = filter_switches_.find(name_in_settings(signal));
+        return found == filter_switches_.end() ? FilterSwitches() : found->second;
+    }
+
     [[nodiscard]] PictureFilterChoice filter_choice_of(const ShownConnection& signal) const {
-        const auto found = filter_choices_.find(name_in_settings(signal));
-        return found == filter_choices_.end() ? PictureFilterChoice() : found->second;
+        const FilterSwitches switches = filter_switches_of(signal);
+        return {
+            .band = switches.is_band_on ? written_band_of(signal) : PictureBand(),
+            .is_common_average_taken_off = switches.is_common_average_taken_off,
+        };
     }
 
     // Brings what the pictures of this signal show up to date.
@@ -948,7 +982,7 @@ private:
                            seconds_text(shown_view_seconds()) + " shown")) {
             const float seconds_before = shown_view_seconds();
             settings_.view_seconds = view_milliseconds / milliseconds_per_second;
-            if (seconds_back_.has_value()) {
+            if (is_standing_still()) {
                 // What is in the middle stays there.
                 look_back(0.5 * static_cast<double>(seconds_before - shown_view_seconds()));
             }
@@ -1055,13 +1089,30 @@ private:
                     : std::nullopt,
             .sample = *sample,
             .seconds_before_latest = seconds_before_latest(*place.time_axis, *sample),
-            .microvolts =
-                connection.signal != nullptr
-                    ? connection.signal->traces.values_in(
-                          {.row = place.row - place.first_row_drawn, .column = place.column})
-                    : std::nullopt,
+            .microvolts = microvolts_at(place, *sample),
             .is_filtered = connection.signal != nullptr && is_filtered(*connection.signal),
         };
+    }
+
+    // Of the trace in the column of pixels. On the line that leads to the view's oldest sample from
+    // the one before it, which no column holds, those of the sample that is read there.
+    [[nodiscard]] std::optional<TraceRenderer::ValueRange> microvolts_at(
+        const MousePlace& place, std::uint64_t sample) const {
+        if (place.connection->signal == nullptr) {
+            return std::nullopt;
+        }
+        const TraceRenderer& traces = place.connection->signal->traces;
+        const int row = place.row - place.first_row_drawn;
+        const std::optional<TraceRenderer::ValueRange> in_column =
+            traces.values_in({.row = row, .column = place.column});
+        const std::optional<ViewColumns> columns = columns_of(*place.time_axis, place.view_width);
+        if (in_column.has_value() || !columns.has_value()) {
+            return in_column;
+        }
+        const std::optional<int> column_of_sample = columns->screen_column_of(sample);
+        return column_of_sample.has_value()
+                   ? traces.values_in({.row = row, .column = *column_of_sample})
+                   : std::nullopt;
     }
 
     [[nodiscard]] double seconds_before_latest(const ShownConnection& stream,
@@ -1568,74 +1619,104 @@ private:
         }
     }
 
-    [[nodiscard]] static const char* name_of_band(PictureBand band) {
-        switch (band) {
-            case PictureBand::Everything:
-                return "Every frequency";
-            case PictureBand::Spikes:
-                return "Spikes";
-            case PictureBand::Ripples:
-                return "Ripples";
-            case PictureBand::LocalFieldPotential:
-                return "Field potential";
-        }
-        return "";
-    }
-
     [[nodiscard]] static std::string short_text_of(const PictureFilterChoice& choice) {
         if (!choice.is_any()) {
             return "Not filtered";
         }
-        if (choice.band == PictureBand::Everything) {
+        if (!choice.band.has_edge()) {
             return "Average taken off";
         }
-        return std::string(name_of_band(choice.band)) +
+        return text_of_band(choice.band) +
                (choice.is_common_average_taken_off ? ", average off" : "");
     }
 
     void render_filter_choice(const ShownConnection& signal) {
-        const std::string& slot_name = slot_of(signal).name;
-        const double rate = slot_of(signal).rate;
-        PictureFilterChoice choice = filter_choice_of(signal);
-        const PictureFilterChoice choice_before = choice;
+        const PictureFilterChoice choice = filter_choice_of(signal);
         if (choice.is_any()) {
             ImGui::PushStyleColor(ImGuiCol_Text, filtered_colour);
         }
         render_small_choice_box("##filter", short_text_of(choice), [&] {
+            constexpr ImVec2 form_padding{8.0f, 3.0f};
             ImGui::PushStyleColor(ImGuiCol_Text, TEXT_COLOUR);
-            for (const PictureBand band : PICTURE_BANDS) {
-                if (!is_band_in(band, rate)) {
-                    continue;
-                }
-                const std::string label =
-                    band == PictureBand::Everything
-                        ? std::string(name_of_band(band))
-                        : std::format("{}, {}", name_of_band(band), text_of_band(band, rate));
-                if (ImGui::Selectable(label.c_str(), band == choice.band)) {
-                    choice.band = band;
-                }
-                name_last_item_for_ui_driver({"viewer", "filter", slot_name, name_of_band(band)});
-            }
-            ImGui::Separator();
-            if (ImGui::Selectable(
-                    std::format("{} Common average taken off", choice.is_common_average_taken_off
-                                                                   ? icon("checkbox-line")
-                                                                   : icon("checkbox-blank-line"))
-                        .c_str())) {
-                choice.is_common_average_taken_off = !choice.is_common_average_taken_off;
-            }
-            name_last_item_for_ui_driver({"viewer", "filter", slot_name, "average"});
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, form_padding);
+            render_filter_form(signal);
+            ImGui::PopStyleVar();
             ImGui::PopStyleColor();
         });
-        if (choice_before.is_any()) {
+        if (choice.is_any()) {
             ImGui::PopStyleColor();
         }
-        name_last_item_for_ui_driver({"viewer", "filter", slot_name});
+        name_last_item_for_ui_driver({"viewer", "filter", slot_of(signal).name});
         render_item_tooltip(
             "Filter this signal for the picture alone. What is detected and "
             "recorded stays as it is.");
-        if (choice != choice_before) {
-            filter_choices_.insert_or_assign(name_in_settings(signal), choice);
+    }
+
+    void render_filter_form(const ShownConnection& signal) {
+        const std::string& slot_name = slot_of(signal).name;
+        const PictureBand written_band = written_band_of(signal);
+        if (ImGui::IsWindowAppearing()) {
+            filter_form_ = {.band = texts_of_band(written_band), .band_problem = {}};
+        }
+        FilterSwitches switches = filter_switches_of(signal);
+        ImGui::BeginDisabled(!written_band.has_edge());
+        render_switch("Only these frequencies", switches.is_band_on);
+        ImGui::EndDisabled();
+        name_last_item_for_ui_driver({"viewer", "filter", slot_name, "band"});
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("From");
+        bool is_changed = render_band_field("##lowest", filter_form_.band.lowest);
+        name_last_item_for_ui_driver({"viewer", "filter", slot_name, "lowest"},
+                                     filter_form_.band_problem);
+        ImGui::SameLine();
+        ImGui::TextUnformatted("to");
+        is_changed = render_band_field("##highest", filter_form_.band.highest) || is_changed;
+        name_last_item_for_ui_driver({"viewer", "filter", slot_name, "highest"},
+                                     filter_form_.band_problem);
+        ImGui::SameLine();
+        ImGui::TextUnformatted("Hz");
+        render_info_icon(
+            "Leave the first empty for all that is lower, the second for all that is "
+            "higher.");
+        if (is_changed) {
+            const std::expected<PictureBand, std::string> band =
+                band_in_texts(filter_form_.band, slot_of(signal).rate);
+            filter_form_.band_problem = band.has_value() ? std::string() : band.error();
+            if (band.has_value()) {
+                keep_band(signal, *band);
+                switches.is_band_on = band->has_edge();
+            }
+        }
+        render_problem(filter_form_.band_problem);
+        ImGui::Separator();
+        render_switch("Common average taken off", switches.is_common_average_taken_off);
+        name_last_item_for_ui_driver({"viewer", "filter", slot_name, "average"});
+        filter_switches_.insert_or_assign(name_in_settings(signal), switches);
+    }
+
+    // A line with a tick box, which leaves the list that it is in open.
+    static void render_switch(const char* label, bool& is_on) {
+        const std::string line = std::format(
+            "{} {}", is_on ? icon("checkbox-line") : icon("checkbox-blank-line"), label);
+        if (ImGui::Selectable(line.c_str(), false, ImGuiSelectableFlags_NoAutoClosePopups)) {
+            is_on = !is_on;
+        }
+    }
+
+    // Returns whether its text was changed.
+    static bool render_band_field(const char* label, std::string& edge_text) {
+        constexpr float field_width = 70.0f;
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(field_width);
+        return render_text_field(label, edge_text);
+    }
+
+    void keep_band(const ShownConnection& signal, const PictureBand& band) {
+        if (band.has_edge()) {
+            settings_.picture_bands.insert_or_assign(name_in_settings(signal),
+                                                     kept_text_of_band(band));
+        } else {
+            settings_.picture_bands.erase(name_in_settings(signal));
         }
     }
 
@@ -1796,12 +1877,12 @@ private:
             return "not filtered, for lack of memory on the GPU";
         }
         std::string filter_text = "filtered for the picture: ";
-        if (choice.band != PictureBand::Everything) {
-            filter_text += text_of_band(choice.band, slot_of(connection).rate);
+        if (choice.band.has_edge()) {
+            filter_text += text_of_band(choice.band);
         }
         if (choice.is_common_average_taken_off) {
-            filter_text += choice.band == PictureBand::Everything ? "common average taken off"
-                                                                  : ", common average taken off";
+            filter_text +=
+                choice.band.has_edge() ? ", common average taken off" : "common average taken off";
         }
         return filter_text;
     }

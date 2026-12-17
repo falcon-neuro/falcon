@@ -5,94 +5,26 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <format>
 #include <numbers>
 #include <span>
-#include <string>
 #include <utility>
 #include <vector>
 #include "glad/gl.h"
 #include "gpu_buffer.cpp"
+#include "picture_band.cpp"
 #include "shader_programs.cpp"
 #include "signal_history.cpp"
-
-// The part of a signal's frequencies that its picture shows.
-enum class PictureBand : std::uint8_t { Everything, Spikes, Ripples, LocalFieldPotential };
-
-inline constexpr std::array PICTURE_BANDS{
-    PictureBand::Everything,
-    PictureBand::Spikes,
-    PictureBand::Ripples,
-    PictureBand::LocalFieldPotential,
-};
 
 // What is done to a signal before it is drawn. What the pipeline records and detects on stays as
 // it is.
 struct PictureFilterChoice {
-    PictureBand band = PictureBand::Everything;
+    PictureBand band;
     // The mean of the channels shown, at each sample.
     bool is_common_average_taken_off = false;
 
-    [[nodiscard]] bool is_any() const {
-        return band != PictureBand::Everything || is_common_average_taken_off;
-    }
+    [[nodiscard]] bool is_any() const { return band.has_edge() || is_common_average_taken_off; }
     bool operator==(const PictureFilterChoice&) const = default;
 };
-
-// A band's edges in Hz, 0 where it has none.
-struct BandEdges {
-    double lowest = 0.0;
-    double highest = 0.0;
-};
-
-// Without an edge that lies so high that a stream of this rate holds nothing above it.
-[[nodiscard]] inline BandEdges edges_of(PictureBand band, double rate) {
-    constexpr double highest_share_of_rate = 0.45;
-    BandEdges edges;
-    switch (band) {
-        case PictureBand::Everything:
-            break;
-        case PictureBand::Spikes:
-            edges = {.lowest = 300.0, .highest = 6000.0};
-            break;
-        case PictureBand::Ripples:
-            edges = {.lowest = 100.0, .highest = 250.0};
-            break;
-        case PictureBand::LocalFieldPotential:
-            edges = {.lowest = 0.0, .highest = 300.0};
-            break;
-    }
-    if (edges.highest >= highest_share_of_rate * rate) {
-        edges.highest = 0.0;
-    }
-    return edges;
-}
-
-// Whether a stream of this rate holds frequencies of the band, and others outside it.
-[[nodiscard]] inline bool is_band_in(PictureBand band, double rate) {
-    if (band == PictureBand::Everything) {
-        return true;
-    }
-    const BandEdges edges = edges_of(band, rate);
-    constexpr double highest_lower_edge_share_of_rate = 0.25;
-    return (edges.lowest > 0.0 || edges.highest > 0.0) &&
-           edges.lowest < highest_lower_edge_share_of_rate * rate;
-}
-
-// E.g. "300 to 6000 Hz".
-[[nodiscard]] inline std::string text_of_band(PictureBand band, double rate) {
-    const BandEdges edges = edges_of(band, rate);
-    if (edges.lowest > 0.0 && edges.highest > 0.0) {
-        return std::format("{:.0f} to {:.0f} Hz", edges.lowest, edges.highest);
-    }
-    if (edges.lowest > 0.0) {
-        return std::format("above {:.0f} Hz", edges.lowest);
-    }
-    if (edges.highest > 0.0) {
-        return std::format("below {:.0f} Hz", edges.highest);
-    }
-    return "every frequency";
-}
 
 // The mean of some channels at each sample that came.
 inline constexpr const char* COMMON_AVERAGE_SHADER = R"glsl(
@@ -289,13 +221,13 @@ private:
 
     // A Butterworth filter of fourth order at each edge of the band.
     void add_sections() {
-        const BandEdges edges = edges_of(settings_.choice.band, settings_.rate);
-        if (edges.lowest > 0.0) {
-            add_sections_at(edges.lowest);
+        const PictureBand& band = settings_.choice.band;
+        if (band.lowest.has_value()) {
+            add_sections_at(*band.lowest);
             high_pass_count_ = sections_.size();
         }
-        if (edges.highest > 0.0) {
-            add_sections_at(edges.highest);
+        if (band.highest.has_value()) {
+            add_sections_at(*band.highest);
         }
         if (sections_.empty()) {
             return;

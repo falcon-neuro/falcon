@@ -20,6 +20,39 @@ def choose(run, box, choice):
     run.designer.frames(4)
 
 
+def open_filter(run, name="signal"):
+    run.designer.click(f"viewer/filter/{name}")
+    run.designer.frames(3)
+
+
+def close_list(run):
+    run.designer.click_at(OUTSIDE_THE_ROWS)
+    run.designer.frames(4)
+
+
+def write_band(run, lowest, highest, name="signal"):
+    """Writes the two edges into the filter of a signal and closes it. Says what the filter then
+    complains about."""
+    open_filter(run, name)
+    for edge, text in (("lowest", lowest), ("highest", highest)):
+        run.designer.click(f"viewer/filter/{name}/{edge}")
+        run.designer.key("Ctrl+A")
+        run.designer.key("Delete")
+        if text:
+            run.designer.type_text(text)
+    run.designer.frames(3)
+    problem = run.designer.target(f"viewer/filter/{name}/highest").note
+    close_list(run)
+    return problem
+
+
+def switch_filter(run, switch, name="signal"):
+    """Clicks "band" or "average" in the filter of a signal and closes it."""
+    open_filter(run, name)
+    run.designer.click(f"viewer/filter/{name}/{switch}")
+    close_list(run)
+
+
 def show_on(run, events_name, signal_name):
     choose(run, f"signal_of_events/{events_name}", signal_name)
 
@@ -331,16 +364,18 @@ def test_filter_for_the_picture_filters_as_by_the_book():
 
         run.wait_until(lambda: is_close(mean(), [recorded[sample] for sample in around], 0.01),
                        "the recorded spike")
-        for choice, edges, text in (("Spikes", (300, 6000), "300 to 6000 Hz"),
-                                    ("Ripples", (100, 250), "100 to 250 Hz"),
-                                    ("Field potential", (None, 300), "below 300 Hz")):
-            choose(run, "filter/signal", choice)
+        for lowest, highest, text in (("300", "6000", "300 to 6000 Hz"),
+                                      ("60.5", "125", "60.5 to 125 Hz"),
+                                      ("500", "", "above 500 Hz"),
+                                      ("", "300", "below 300 Hz")):
+            assert write_band(run, lowest, highest) == ""
             expected = recorded
-            if edges[0] is not None:
-                expected = filtered_by_the_book(expected, edges[0], rate, is_high_pass=True)
-            expected = filtered_by_the_book(expected, edges[1], rate, is_high_pass=False)
+            if lowest:
+                expected = filtered_by_the_book(expected, float(lowest), rate, is_high_pass=True)
+            if highest:
+                expected = filtered_by_the_book(expected, float(highest), rate, is_high_pass=False)
             run.wait_until(lambda: is_close(mean(), [expected[sample] for sample in around], 0.1),
-                           choice)
+                           text)
             signal = run.connection("signal")
             assert signal["is_filtered"]
             assert signal["filter"] == f"filtered for the picture: {text}"
@@ -349,11 +384,37 @@ def test_filter_for_the_picture_filters_as_by_the_book():
         run.show(65500)
         run.wait_until(lambda: is_close(mean(), [expected[sample] for sample in around], 0.1),
                        "later samples")
-        choose(run, "filter/signal", "Every frequency")
+        switch_filter(run, "band")
         run.wait_until(lambda: is_close(mean(), [recorded[sample] for sample in around], 0.01),
                        "the recorded spike again")
         assert not run.connection("signal")["is_filtered"]
         assert run.connection("signal")["filter"] == ""
+        # The numbers are still there.
+        switch_filter(run, "band")
+        assert run.connection("signal")["filter"] == "filtered for the picture: below 300 Hz"
+        write_band(run, "", "")
+        assert run.connection("signal")["filter"] == ""
+
+
+def test_frequencies_that_make_no_band_are_refused():
+    with stand_in_run(samples(channels=1)) as run:  # at 10 kHz
+        run.start()
+        run.switch()
+        run.show(5000)
+        assert write_band(run, "60", "125") == ""
+        for lowest, highest, complaint in (("6o", "125", "\"6o\" is no frequency"),
+                                           ("-60", "125", "\"-60\" is no frequency"),
+                                           ("0", "125", "\"0\" is no frequency"),
+                                           ("nan", "125", "\"nan\" is no frequency"),
+                                           ("60", "0,5", "\"0,5\" is no frequency"),
+                                           ("125", "125", "The first must be below the second."),
+                                           ("200", "125", "The first must be below the second."),
+                                           ("60", "4500", "it must be below 4500 Hz")):
+            assert complaint in write_band(run, lowest, highest), (lowest, highest)
+            # One edge may have been taken before the other was wrong, never a wrong one.
+            assert run.connection("signal")["is_filtered"]
+        assert write_band(run, " 60 ", "4499.5") == ""
+        assert run.connection("signal")["filter"] == "filtered for the picture: 60 to 4499.5 Hz"
 
 
 def test_signal_far_from_zero_does_not_ring_where_its_filter_starts():
@@ -362,7 +423,7 @@ def test_signal_far_from_zero_does_not_ring_where_its_filter_starts():
         run.start()
         run.switch()
         run.show(5000)
-        choose(run, "filter/signal", "Spikes")
+        write_band(run, "300", "")
         run.wait_until(lambda: run.connection("signal")["is_filtered"], "the filter")
         run.designer.click("viewer/fit_microvolts/signal")
         # A step of 9000 µV would leave thousands.
@@ -393,7 +454,7 @@ def test_common_average_is_that_of_the_channels_shown():
             return is_close(mean, [value - average
                                    for value, average in zip(recorded[1], averages)], 0.01)
 
-        choose(run, "filter/signal", "average")
+        switch_filter(run, "average")
         run.wait_until(lambda: is_mean_without([0, 1, 2, 3]), "the average of every channel")
         assert run.connection("signal")["filter"] == ("filtered for the picture: common average "
                                                       "taken off")
@@ -597,7 +658,8 @@ def test_what_the_user_set_for_a_pipeline_is_there_at_its_next_start():
             show_on(run, "spikes", "other")
             write_channels(run, "channel_order", "3-0", name="other")
             write_channels(run, "hidden_channels", "1", name="signal")
-            choose(run, "filter/other", "Spikes")
+            write_band(run, "60", "125", name="other")
+            assert run.connection("other")["filter"] == "filtered for the picture: 60 to 125 Hz"
             open_panel_of(run, "other", row=0)
             run.set_slider("time_around/spikes", across=0.5)
             milliseconds = run.viewer()["channel_panel"]["detections"]["spikes"]["milliseconds"]
@@ -606,6 +668,7 @@ def test_what_the_user_set_for_a_pipeline_is_there_at_its_next_start():
             run.designer.frames(3)
         remembered = Path(home) / "falcon" / ".config" / "ui_state.txt"
         assert f"viewer_channel_order {folder}/capture.other: 3-0" in remembered.read_text()
+        assert f"viewer_picture_band {folder}/capture.other: 60-125" in remembered.read_text()
         with stand_in_run(*connections, home=home, folder=folder) as run:
             run.start()
             run.switch()
@@ -617,6 +680,9 @@ def test_what_the_user_set_for_a_pipeline_is_there_at_its_next_start():
             assert not run.viewer()["is_showing_events_on_traces"]
             # A picture that was filtered yesterday could be taken for what was recorded.
             assert run.connection("other")["filter"] == ""
+            # Its numbers are there for a click, though.
+            switch_filter(run, "band", name="other")
+            assert run.connection("other")["filter"] == "filtered for the picture: 60 to 125 Hz"
             open_panel_of(run, "other", row=0)
             panel = run.viewer()["channel_panel"]
             assert abs(panel["detections"]["spikes"]["milliseconds"] / milliseconds - 1) < 1e-5

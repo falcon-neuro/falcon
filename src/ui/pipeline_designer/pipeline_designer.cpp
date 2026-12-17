@@ -90,6 +90,7 @@ public:
             .signals_of_events = remembered.texts_beginning_with(viewer_signal_of_events_names),
             .channel_orders = remembered.texts_beginning_with(viewer_channel_order_names),
             .hidden_channels = remembered.texts_beginning_with(viewer_hidden_channels_names),
+            .picture_bands = remembered.texts_beginning_with(viewer_picture_band_names),
             .milliseconds_around_events =
                 remembered.numbers_beginning_with(viewer_time_around_events_names),
         });
@@ -314,6 +315,7 @@ private:
     static constexpr std::string_view viewer_signal_of_events_names = "viewer_signal_of_events ";
     static constexpr std::string_view viewer_channel_order_names = "viewer_channel_order ";
     static constexpr std::string_view viewer_hidden_channels_names = "viewer_hidden_channels ";
+    static constexpr std::string_view viewer_picture_band_names = "viewer_picture_band ";
     static constexpr std::string_view viewer_time_around_events_names =
         "viewer_milliseconds_around_events ";
     static constexpr float lowest_log_panel = 90.0f;
@@ -663,6 +665,8 @@ private:
                                                    viewer_settings.channel_orders);
         remembered_->remember_texts_beginning_with(viewer_hidden_channels_names,
                                                    viewer_settings.hidden_channels);
+        remembered_->remember_texts_beginning_with(viewer_picture_band_names,
+                                                   viewer_settings.picture_bands);
         for (const auto& [events_name, milliseconds] : viewer_settings.milliseconds_around_events) {
             remembered_->remember_number(
                 std::format("{}{}", viewer_time_around_events_names, events_name), milliseconds);

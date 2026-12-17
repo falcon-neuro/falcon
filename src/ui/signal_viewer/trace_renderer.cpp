@@ -123,7 +123,8 @@ void main() {
 // A view of fewer samples than columns shows the lines between its samples with smooth edges, from
 // the samples themselves, and a dot on each sample once there is room between two. There, places
 // go on past the view's end where the sweep's columns are turned: place u_view_samples is place 0
-// again.
+// again. A view that doesn't sweep begins with the line from the sample before its oldest one,
+// which would else stand alone at the end of an empty stretch.
 inline constexpr const char* TRACE_FRAGMENT_SHADER = R"glsl(
 layout(std430, binding = 2) readonly buffer Columns { vec2 columns[]; };
 uniform int u_width;
@@ -161,13 +162,16 @@ float smooth_coverage() {
     float reach = largest_dot_radius + 0.5;
     int first = max(int(floor((point.x - reach) / pixels_per_sample)), u_first_place_shown);
     int last = min(int(ceil((point.x + reach) / pixels_per_sample)), u_last_place_shown);
+    bool is_sweeping = u_sweep_column < u_width;
     float to_line = 1.0e9;
     float to_dot = 1.0e9;
     bool has_sample_before = false;
     vec2 sample_before = vec2(0.0);
     for (int shown_place = first; shown_place <= last; ++shown_place) {
         int place = shown_place >= u_view_samples ? shown_place - u_view_samples : shown_place;
-        float value = value_at(row_channels[row], place);
+        float value = is_sweeping
+                          ? value_at(row_channels[row], place)
+                          : value_before_last(row_channels[row], u_last_place_shown - shown_place);
         if (!is_sample(value)) {
             has_sample_before = false;
             continue;
@@ -175,12 +179,11 @@ float smooth_coverage() {
         vec2 sample_here = vec2(float(shown_place) * pixels_per_sample, height_of(value));
         // The sweep's gap begins at the oldest sample. Left of it, that sample's dot and the rounded
         // end of its line would stand alone.
-        bool is_sweeping = u_sweep_column < u_width;
         if (is_sweeping && place == u_next_place && point.x < sample_here.x) break;
         if (shown_place <= u_last_place_with_dot) {
             to_dot = min(to_dot, distance(point, sample_here));
         }
-        if (has_sample_before && place != u_next_place) {
+        if (has_sample_before && !(is_sweeping && place == u_next_place)) {
             to_line = min(to_line, distance_to_line(point, sample_before, sample_here));
             // A trace that leaves its row runs along the row's edge.
             float share = (point.x - sample_before.x) / (sample_here.x - sample_before.x);
@@ -486,23 +489,26 @@ private:
     }
 
     // The places of the sweep that the screen shows from left to right, counted on past the sweep's
-    // end where its columns are turned.
+    // end where its columns are turned. The first is -1 for a sample before the sweep's first
+    // place.
     struct PlacesOnScreen {
-        std::uint64_t first = 0;
-        std::uint64_t last = 0;
-        std::uint64_t last_with_dot = 0;
+        std::int64_t first = 0;
+        std::int64_t last = 0;
+        std::int64_t last_with_dot = 0;
     };
 
     [[nodiscard]] PlacesOnScreen places_on_screen() const {
+        const auto view_samples = static_cast<std::int64_t>(view_.samples);
         if (is_sweeping_) {
             // The place after the last is the first again, and the line to it ends at the right.
-            return {.first = 0, .last = view_.samples, .last_with_dot = view_.samples - 1};
+            return {.first = 0, .last = view_samples, .last_with_dot = view_samples - 1};
         }
-        const std::uint64_t place_of_last = view_last_number_ % view_.samples;
+        const auto place_of_last = static_cast<std::int64_t>(view_last_number_ % view_.samples);
         const bool is_turned = columns_in_view().first_on_screen() != 0;
-        const std::uint64_t last = place_of_last + (is_turned ? view_.samples : 0);
-        // Before the sweep's first place there is nothing more to the left of the screen.
-        const std::uint64_t first = last + 1 - std::min<std::uint64_t>(last + 1, view_.samples);
+        const std::int64_t last = place_of_last + (is_turned ? view_samples : 0);
+        // Where the history has no room for a sample before the view, its latest is at that place.
+        const bool has_place_before_view = samples_back_ + view_.samples < history_.history_samples;
+        const std::int64_t first = last - view_samples + (has_place_before_view ? 0 : 1);
         return {.first = first, .last = last, .last_with_dot = last};
     }
 };
