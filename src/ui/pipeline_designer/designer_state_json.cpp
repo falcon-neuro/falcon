@@ -37,6 +37,7 @@ struct DesignerStateBesidesGraph {
     std::string_view run_state = "none";
     std::string_view bar_text;  // what the bar at the bottom says of the pipeline
     const std::deque<std::string>* run_lines = nullptr;  // what the run's program wrote
+    std::string viewer_as_json = "null";                 // null while the viewer isn't shown
 };
 
 // Joins JSON values into a JSON array.
@@ -212,10 +213,10 @@ struct DesignerStateBesidesGraph {
     return std::format(
         R"({{"screen":"designer","processors":{},"cores":{},"connections":{},"selected":{},"picked":{},)"
         R"("shown_cores":{},"offered_cores":{},"build":{},"keeping_note":{},)"
-        R"("run":{{"state":{},"lines":{}}},"bar":{},"machine_setup":{}}})",
+        R"("run":{{"state":{},"lines":{}}},"bar":{},"machine_setup":{},"viewer":{}}})",
         json_array(processors), json_array(cores), json_array(connections), selected,
         picked_port_as_json(graph, state), json_array_of_numbers(state.shown_core_numbers),
         json_array_of_numbers(state.offered_core_numbers), build, json_text(state.keeping_note),
-        json_text(state.run_state), json_array(run_lines), json_text(state.bar_text),
-        machine_setup);
+        json_text(state.run_state), json_array(run_lines), json_text(state.bar_text), machine_setup,
+        state.viewer_as_json);
 }

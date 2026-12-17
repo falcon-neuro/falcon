@@ -88,18 +88,22 @@ class Designer:
     falcon/prototype_folder, which holds nothing at first. `is_started_as_by_a_user` names no
     pipeline to Falcon, which then starts as it does for a user: on the pipeline that was open
     when it was last closed with this home, or on its welcome screen where none was.
+    `pipeline_folder` is another folder than prototype_folder to start on.
 
     The home is new, so no `sudo` rule names it and the machine's setup is never done: its panel
     would then stay open over the processors' options. So Falcon takes the setup as done, unless
     `is_machine_set_up` is False.
     """
 
-    def __init__(self, home=None, is_started_as_by_a_user=False, is_machine_set_up=True):
+    def __init__(self, home=None, is_started_as_by_a_user=False, is_machine_set_up=True,
+                 pipeline_folder="prototype_folder"):
+        self._pipeline_folder = pipeline_folder
         self._is_started_as_by_a_user = is_started_as_by_a_user
         self._is_machine_set_up = is_machine_set_up
         self.home = Path(home) if home is not None else None
         self._is_home_its_own = home is None
         self._process = None
+        self._error_output = None
         self._answers = queue.Queue()
         self._stop_timer = None
         self._mouse = (0.0, 0.0)
@@ -118,10 +122,11 @@ class Designer:
         if self._is_machine_set_up:
             environment["FALCON_MACHINE_SET_UP"] = "1"
         if not self._is_started_as_by_a_user:
-            environment["FALCON_OPEN_PIPELINE"] = str(self.home / "falcon" / "prototype_folder")
+            environment["FALCON_OPEN_PIPELINE"] = str(self.home / "falcon" / self._pipeline_folder)
+        self._error_output = tempfile.TemporaryFile()
         self._process = subprocess.Popen(
             [str(falcon)], cwd=OUTPUT_DIRECTORY, env=environment, text=True,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._error_output)
         threading.Thread(target=self._read_answers, daemon=True).start()
         self._stop_timer = threading.Timer(SECONDS_FOR_A_RUN, self._process.kill)
         self._stop_timer.daemon = True
@@ -138,6 +143,7 @@ class Designer:
             except (DesignerError, OSError, ValueError):
                 pass  # the failure being reported is the test's, not the picture's
         self.close_falcon()
+        self._error_output.close()
         self._kill_programs_of_the_home()
         if self._is_home_its_own:
             shutil.rmtree(self.home, ignore_errors=True)
@@ -179,6 +185,11 @@ class Designer:
             if line.startswith(ANSWER_MARKER):
                 self._answers.put(line[len(ANSWER_MARKER):])
         self._answers.put(None)
+
+    def error_output(self):
+        """What Falcon has written to its standard error, e.g. of a shader that doesn't compile."""
+        self._error_output.seek(0)
+        return self._error_output.read().decode(errors="replace")
 
     # ------------------------------------------------------------------ commands
 
@@ -255,13 +266,17 @@ class Designer:
         """The title the window has on the desktop, which no picture shows."""
         return self.command("window_title")["window_title"]
 
-    def picture(self, png_path):
-        """Writes a picture of the window as it is now."""
+    def pixels(self):
+        """The window as it is now: its width, its height, and three bytes for each pixel, row by
+        row from the top."""
         with tempfile.TemporaryDirectory() as directory:
             ppm_path = Path(directory) / "falcon.ppm"
             self.command(f"picture {ppm_path}")
-            width, height, pixels = read_ppm(ppm_path)
-        write_png(Path(png_path), width, height, pixels)
+            return read_ppm(ppm_path)
+
+    def picture(self, png_path):
+        """Writes a picture of the window as it is now."""
+        write_png(Path(png_path), *self.pixels())
 
     # ------------------------------------------------------------------ mouse and keys
 
@@ -294,6 +309,11 @@ class Designer:
         self.move_to(self.target(name).point(across, down))
         self.frames(FRAMES_UNTIL_BLOCKS_STAND)
         return self.target(name).point(across, down)
+
+    def turn_wheel(self, notches, held_keys=""):
+        """Over where the mouse is: up, or down where negative. `held_keys` is e.g. "Ctrl"."""
+        self.command(f"mouse_wheel {notches} {held_keys}")
+        self.frames(3)
 
     def right_click(self, name):
         self.click(name, RIGHT_BUTTON)
