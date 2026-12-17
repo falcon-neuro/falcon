@@ -20,6 +20,9 @@ The generator has no input.
 
 | Option | Meaning | Default |
 |--------|---------|---------|
+| `first_channel` | The first channel of the stream, counted from 0. It can't be negative. | 0 |
+| `last_channel` | The last channel of the stream. The stream holds every channel from the first to the last, so the number of these channels must equal the stream's channel count. It can't be before the first. | 31 |
+| `sampling_rate` | The rate at which samples are generated, in Hz. It must be above 0 and equal the stream's rate. | 30000 |
 | `waveform` | The shape of the signal: `Sine`, `Square`, `SpikeTrain` or `RippleBursts`. | `Sine` |
 | `frequency` | How often the shape repeats, in Hz: the frequency of the sine or square wave, the spikes per second of a spike train, the bursts per second of ripple bursts. It must be above 0 and below half the stream's rate. A spike train takes fewer than 500 spikes per second, so that the spikes don't overlap. | 10 |
 | `amplitude` | The size of the signal, in µV from zero to peak. For a spike train it scales the spike. For ripple bursts it is the oscillation's amplitude at a burst's peak. It can't be negative. | 100 |
@@ -33,7 +36,7 @@ The generator has no input.
 
 ## What it computes
 
-Let $n$ be the sample's number, counted from 0, and $f_s$ the stream's rate. The sample's time is $t = n / f_s$. Let $c$ be the channel's number, counted from 0, $\Delta$ the phase step, $f$ the frequency and $A$ the amplitude.
+Let $n$ be the sample's number, counted from 0, and $f_s$ the stream's rate. The sample's time is $t = n / f_s$. Let $c$ be the channel's place in the stream, counted from 0 at `first_channel`, $\Delta$ the phase step, $f$ the frequency and $A$ the amplitude.
 
 ### Sine
 
